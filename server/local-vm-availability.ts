@@ -13,23 +13,30 @@ const RECHECK_MS = 60_000;
 export function createLocalVmAvailability(probe: () => Promise<LocalVmRuntimeStatus>, now: () => number = Date.now) {
   let usable = true;
   let checkedAt = 0;
-  let checking = false;
-  const check = () => {
-    if (checking) return;
-    checking = true;
+  let checking: Promise<void> | null = null;
+  const check = (): Promise<void> => {
+    if (checking) return checking;
     checkedAt = now();
-    void probe()
+    checking = probe()
       .then((status) => {
         const available = Array.isArray(status?.available) ? status.available : null;
         if (available) usable = available.length > 0;
       })
       .catch(() => {})
-      .finally(() => { checking = false; });
+      .finally(() => { checking = null; });
+    return checking;
   };
-  check();
+  const recheckDue = () => !usable && now() - checkedAt >= RECHECK_MS;
+  void check();
   return {
     available: () => {
-      if (!usable && now() - checkedAt >= RECHECK_MS) check();
+      if (recheckDue()) void check();
+      return usable;
+    },
+    /** For a turn about to list its tools: while the answer is "no", it waits for a read already under way or a due
+     * one, so a "no" from a slow read does not outlast the read that would correct it. */
+    settle: async (): Promise<boolean> => {
+      if (!usable && (checking || recheckDue())) await check();
       return usable;
     },
   };

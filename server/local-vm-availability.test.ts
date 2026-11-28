@@ -36,6 +36,42 @@ describe("whether this server can give a bot a Local VM", () => {
     expect(availability.available()).toBe(true);
   });
 
+  it("has a turn wait for the due read while the answer is no, so the turn itself gets the fresh answer", async () => {
+    let clock = 0;
+    let runtimes: string[] = [];
+    const availability = createLocalVmAvailability(async () => ({ available: runtimes }), () => clock);
+    await flush();
+    expect(await availability.settle()).toBe(false);
+    runtimes = ["podman"];
+    clock = 60_000;
+    expect(await availability.settle()).toBe(true);
+  });
+
+  it("has a turn wait for a read already under way while the answer is no", async () => {
+    let clock = 0;
+    let answer!: (status: { available: string[] }) => void;
+    let probes = 0;
+    const availability = createLocalVmAvailability(() => {
+      probes += 1;
+      return probes === 1 ? Promise.resolve({ available: [] }) : new Promise((resolve) => { answer = resolve; });
+    }, () => clock);
+    await flush();
+    clock = 60_000;
+    expect(availability.available()).toBe(false);
+    const turn = availability.settle();
+    answer({ available: ["podman"] });
+    expect(await turn).toBe(true);
+    expect(probes).toBe(2);
+  });
+
+  it("does not hold a turn back once the answer is yes", async () => {
+    let probes = 0;
+    const availability = createLocalVmAvailability(async () => { probes += 1; return { available: ["podman"] }; });
+    await flush();
+    expect(await availability.settle()).toBe(true);
+    expect(probes).toBe(1);
+  });
+
   it("says yes when a runtime is installed and its daemon answers", async () => {
     const availability = createLocalVmAvailability(async () => ({ available: ["docker"], daemonUp: true }));
     await flush();
