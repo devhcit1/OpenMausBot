@@ -410,8 +410,9 @@ export function managedOpenRouterModels(models: unknown): Record<string, { name:
   return Object.fromEntries(openRouterModelIds(models).map((id) => [id, { name: id }]));
 }
 
-export function initialConfig(seed: WorkspaceSeed): string {
+export function initialConfig(seed: WorkspaceSeed, desktops = false): string {
   const config: Record<string, unknown> = { signIn: { admins: seed.admins, members: seed.members } };
+  if (desktops) config.localVm = { mode: "per-bot" };
   if (seed.anthropicKey) config.anthropic = { key: seed.anthropicKey, ...(seed.anthropicUrl ? { url: seed.anthropicUrl } : {}) };
   if (seed.openrouterDefault && seed.openrouterModels?.length) config.defaultModelSelection = { instanceId: "opencodeGo", model: `${MANAGED_OPENROUTER}/${seed.openrouterModels[0]}` };
   if (seed.monthlyCapUsd !== undefined) config.budgets = { monthlyUsd: seed.monthlyCapUsd };
@@ -529,7 +530,7 @@ export function createPlan(input: {
     },
     { kind: "write", path: layout.registryFile, content: `${JSON.stringify(reserved(true), null, 2)}\n`, mode: 0o600 },
     { kind: "mkdir", path: dataDir, mode: 0o700, owner: user },
-    { kind: "write", path: join(dataDir, "config.json"), content: initialConfig(input.seed), mode: 0o600, owner: user },
+    { kind: "write", path: join(dataDir, "config.json"), content: initialConfig(input.seed, input.desktops), mode: 0o600, owner: user },
     ...(input.seed.openrouterKey ? [
       { kind: "mkdir" as const, path: join(home, ".config"), mode: 0o700, owner: user },
       { kind: "mkdir" as const, path: join(home, ".config", "opencode"), mode: 0o700, owner: user },

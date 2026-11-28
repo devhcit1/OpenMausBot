@@ -852,8 +852,12 @@ function baseImagePullArgs(runtime: Runtime): string[] {
   return runtime === "container" ? ["image", "pull", BASE_IMAGE] : ["pull", BASE_IMAGE];
 }
 
+async function hasBaseImage(runtime: Runtime, runner: CommandRunner): Promise<boolean> {
+  return runner(runtime, ["image", "inspect", BASE_IMAGE], 30_000).then(() => true, () => false);
+}
+
 async function prepareManagedImage(runtime: Runtime, runner: CommandRunner): Promise<void> {
-  await runner(runtime, baseImagePullArgs(runtime), 10 * 60_000);
+  if (!await hasBaseImage(runtime, runner)) await runner(runtime, baseImagePullArgs(runtime), 10 * 60_000);
   const context = await mkdtemp(join(tmpdir(), "openmausbot-cua-image-"));
   try {
     await writeFile(join(context, "Dockerfile"), managedImageDockerfile(), { mode: 0o600 });

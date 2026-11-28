@@ -455,6 +455,10 @@ Its desktops run as the workspace's own user, through rootless Podman. The
 customer's admin then opens **Settings → Bot desktops → Prepare Cua desktop**,
 as in C3.
 
+Each bot gets a desktop of its own, so bots never wait for each other's. The
+workspace starts in per-bot mode with up to 2 desktops. The admin can raise
+that in **Settings → Bot desktops → Isolation**, up to 8.
+
 - **Disk:** each workspace keeps its own copy of the desktop image, a few GB.
   Allow that, plus each desktop's disk, for every customer with desktops.
 - **RAM:** desktops run outside the workspace's service, so `--memory` doesn't

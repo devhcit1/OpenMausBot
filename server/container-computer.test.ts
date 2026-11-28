@@ -244,6 +244,27 @@ describe("managed image preparation", () => {
     expect(build).toEqual([runtime, "build", "--force-rm", "-t", IMAGE, context]);
     expect(existsSync(context!)).toBe(false);
   });
+
+  it.each(["docker", "podman"] as const)("has %s rebuild from the base image it already holds, without the registry", async runtime => {
+    const calls: string[] = [];
+    const run: CommandRunner = async (command, args) => {
+      if (command === "/usr/bin/which") {
+        if (args[0] === runtime) return { stdout: runtime };
+        throw new Error("missing executable");
+      }
+      calls.push(args.join(" "));
+      if (args[0] === "info") return { stdout: "running" };
+      if (args.join(" ") === `image inspect ${BASE_IMAGE}`) return { stdout: "[{}]" };
+      if (args.slice(0, 2).join(" ") === "image inspect") throw new Error("missing image");
+      if (args[0] === "inspect") throw new Error("missing container");
+      if (args[0] === "pull") throw new Error("Error: unable to copy from source docker://trycua/xfce-cua: toomanyrequests");
+      if (args[0] === "build") return { stdout: "built" };
+      throw new Error(`unsupported command: ${command} ${args.join(" ")}`);
+    };
+    await containerComputerAction("pull", run, "darwin");
+    expect(calls.some(call => call.startsWith("pull"))).toBe(false);
+    expect(calls.some(call => call.startsWith("build"))).toBe(true);
+  });
 });
 
 const PACKAGE_INSTALL_CAPS = ["CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID", "CAP_SETGID", "CAP_SETUID"];

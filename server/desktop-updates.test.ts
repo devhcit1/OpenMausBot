@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ContainerComputerStatus, LocalVmTarget } from "./container-computer.ts";
-import { createLocalVmUpdater, localVmUpdateNeed, vpsDesktopOutdated } from "./desktop-updates.ts";
+import { createLocalVmUpdater, localVmUpdateNeed, shortFailure, vpsDesktopOutdated } from "./desktop-updates.ts";
 
 const status = (over: Partial<ContainerComputerStatus>) => ({
   runtime: "docker", daemonUp: true, image: true, imageMatches: true, managed: true, container: "running",
@@ -98,5 +98,16 @@ describe("createLocalVmUpdater", () => {
     expect(announced).toHaveLength(1);
     expect(announced[0]).toMatch(/^Updating this bot's desktop to the new version/);
     held = false;
+  });
+});
+
+describe("shortFailure", () => {
+  it("keeps a long runtime error's command and its reason", () => {
+    const message = `Command failed: podman pull docker.io/trycua/xfce-cua@sha256:${"2".repeat(64)} Trying to pull docker.io/trycua/xfce-cua@sha256:${"2".repeat(64)}... Error: unable to copy from source docker://trycua/xfce-cua@sha256:${"2".repeat(64)}: initializing source: toomanyrequests: You have reached your unauthenticated pull rate limit`;
+    const short = shortFailure(message);
+    expect(short.length).toBeLessThanOrEqual(300);
+    expect(short.startsWith("Command failed: podman pull")).toBe(true);
+    expect(short.endsWith("unauthenticated pull rate limit")).toBe(true);
+    expect(shortFailure("podman is not running")).toBe("podman is not running");
   });
 });

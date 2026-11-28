@@ -912,6 +912,8 @@ model server, is out of a workspace's reach for the same reason.
 
 **Desktops:** `fleet create NAME --desktops` gives the workspace's bots
 Private desktops, run by its own user through rootless Podman:
+- the workspace's first `config.json` sets `localVm.mode` to `per-bot`, so
+  each bot has its own desktop rather than waiting for one shared desktop;
 - `useradd --add-subids-for-system` gives the user its subordinate ID ranges;
 - `loginctl enable-linger` keeps its systemd user manager, which holds the
   containers, up at boot;

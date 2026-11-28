@@ -46,6 +46,13 @@ export const LOCAL_VM_UPDATING =
 export const LOCAL_VM_UPDATING_PROBLEM =
   "Updating this desktop to the new version, once after an app update; it usually takes a few minutes. Its durable folder and website sign-ins are kept.";
 
+/** A runtime names the command first and the reason last, as in `podman pull`'s "unable to copy from source ...: REASON". */
+export function shortFailure(message: string, max = 300): string {
+  if (message.length <= max) return message;
+  const head = Math.floor(max / 3);
+  return `${message.slice(0, head)} … ${message.slice(message.length - (max - head - 3))}`;
+}
+
 export function localVmUpdateNote(failure: string | null): string {
   return failure
     ? ` This bot's Local VM desktop runs an older version and could not be updated automatically (${failure}), so no computer is mounted this turn. Work that needs no screen can go ahead. If the request needs the desktop, do not use another computer: say plainly that its desktop needs updating, and that the person can update it in Settings → Desktops & browser.`
@@ -175,9 +182,10 @@ export function createLocalVmUpdater(deps: LocalVmUpdaterDeps) {
         fine.add(target.key);
       },
       (error: unknown) => {
-        current.failure = (error instanceof Error ? error.message : String(error)).trim().replace(/[\s.]+$/u, "").slice(0, 300);
+        const message = (error instanceof Error ? error.message : String(error)).trim().replace(/[\s.]+$/u, "");
+        current.failure = shortFailure(message);
         current.failedAt = Date.now();
-        deps.log?.(`Local VM ${target.label}: could not update automatically: ${current.failure}`);
+        deps.log?.(`Local VM ${target.label}: could not update automatically: ${message}`);
       },
     ).finally(() => { current.run = null; });
     return current.run;

@@ -246,9 +246,12 @@ describe("plans", () => {
     expect(plain.workspace).not.toHaveProperty("desktops");
     expect(argvOf(plain.steps).join("\n")).not.toMatch(/subids|linger/);
     expect(writesOf(plain.steps)).not.toContain(`${unitDir}/desktops.conf`);
+    const configOf = (steps: typeof plain.steps) => JSON.parse(steps.find((step): step is Extract<typeof step, { kind: "write" }> => step.kind === "write" && step.path.endsWith("/config.json"))!.content);
+    expect(configOf(plain.steps)).not.toHaveProperty("localVm");
 
     const created = createPlan({ registry: emptyRegistry("ai.example.test"), slug: "acme", seed: { admins: ["a@b.test"], members: [] }, desktops: true, now, layout });
     expect(created.workspace.desktops).toBe(true);
+    expect(configOf(created.steps).localVm).toEqual({ mode: "per-bot" });
     expect(argvOf(created.steps)[0]).toBe("useradd --system --add-subids-for-system --create-home --home-dir /var/lib/openmausbot/acme --shell /usr/sbin/nologin --user-group omb-acme");
     expect(created.steps.find((step) => step.kind === "write" && step.path === `${unitDir}/desktops.conf`)).toMatchObject({ content: DESKTOPS_DROP_IN });
     for (const line of ["NoNewPrivileges=no", "ProtectHome=no", "ProtectSystem=full", "InaccessiblePaths=-/home -/root"]) expect(DESKTOPS_DROP_IN).toContain(line);
