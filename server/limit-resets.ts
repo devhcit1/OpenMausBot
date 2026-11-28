@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 
 import { NEAR_LIMIT_PERCENT, type EngineLimit, type EngineLimitsReport, type LimitWindowName } from "../shared/limit-reset.ts";
 import { writeFileAtomic } from "./atomic.ts";
-import { LIMIT_POLL_MS, limitReadDue } from "./limit-poll.ts";
+import { LIMIT_IDLE_POLL_MS, LIMIT_POLL_MS, limitReadDue } from "./limit-poll.ts";
 import { codexHasCreditRoom } from "./codex-credits.ts";
 import { claudeHasExtraUsageRoom, loadPlanUsage, type PlanAccount, type PlanProviderRow, type PlanUsageReport, type PlanWindow } from "./plan-usage.ts";
 import type { RuntimeEvent } from "../shared/runtime-events.ts";
@@ -113,6 +113,8 @@ export class LimitResetClock {
   private readonly options: LimitClockOptions;
   private readonly now: () => number;
   private usage = new Map<string, EngineLimit>();
+  /** When each engine's usage was last read successfully. */
+  private readonly readAt = new Map<string, number>();
   private readonly refusals = new Map<string, number>();
   /** Engines held by a refusal that named no reset time: the hold is a guess, never shown as a reset. */
   private readonly guessed = new Set<string>();
@@ -158,11 +160,24 @@ export class LimitResetClock {
     return this.refusal(engine) === null && this.blockedUntil(engine, model) !== null;
   }
 
+  /** What holds this engine for `model` now, as far as is known: `"engine"` when a refusal holds it or its usage meter
+   * covers every model of the account, `"model"` when only a meter that covers some models does (OpenCode's meter is the
+   * Go subscription's, so at its limit the account's other providers still run), null when nothing does. */
+  holdScope(engine: string, model?: string): "engine" | "model" | null {
+    const now = this.now();
+    const refused = this.refusal(engine);
+    const usage = this.meterFor(engine, model);
+    const until = Math.max(refused ?? 0, usage?.blocked && usage.resetsAt !== null ? usage.resetsAt : 0);
+    if (until <= now) return null;
+    return refused === null && usage?.driver === "opencode" && model !== undefined ? "model" : "engine";
+  }
+
   /** The engine's usage reading when its meter covers `model` (every model when none is named): OpenCode's meter is
    * the Go subscription's and never covers Zen's free models. */
   private meterFor(engine: string, model?: string): EngineLimit | undefined {
     const usage = this.reading(engine);
-    if (!usage || !meterHoldsEngine(usage.driver)) return undefined;
+    // A reading kept through a failed read (lastReading) is shown only: whether the engine is held is left to fresh ones.
+    if (!usage || !meterHoldsEngine(usage.driver) || usage.checkedAt !== undefined) return undefined;
     return usage.driver !== "opencode" || !model || (typedOpenCodeModel(model) ?? model).startsWith(OPENCODE_GO_MODEL_PREFIX) ? usage : undefined;
   }
 
@@ -245,8 +260,13 @@ export class LimitResetClock {
     let released = false;
     for (const row of report.providers) {
       const limit = engineLimitFromUsage(row);
-      if (!limit) continue;
+      if (!limit) {
+        const kept = row.ok ? undefined : this.lastReading(row.id);
+        if (kept) next.set(row.id, kept);
+        continue;
+      }
       next.set(limit.engine, limit);
+      this.readAt.set(limit.engine, this.now());
       if (meterHoldsEngine(row.driver) && fetchedAt >= (this.heldAt.get(limit.engine) ?? 0) && holdGone(row, limit, this.refusals.get(limit.engine), this.guessed.has(limit.engine))) {
         this.refusals.delete(limit.engine);
         this.heldAt.delete(limit.engine);
@@ -257,6 +277,16 @@ export class LimitResetClock {
     this.usage = next;
     this.checkedAt = this.now();
     this.options.onChange?.();
+  }
+
+  /** A failed read (a refused or timed-out request, a laptop just woken) leaves the engine's last reading in place, so
+   * the usage shown does not vanish until the next read: for an hour at most, and only while none of its windows has
+   * reset since. It carries when it was read, and is shown only: it never says the engine refuses work. */
+  private lastReading(engine: string): EngineLimit | undefined {
+    const usage = this.usage.get(engine), at = this.readAt.get(engine), now = this.now();
+    if (!usage || at === undefined || now - at > LIMIT_IDLE_POLL_MS) return undefined;
+    if ((usage.windows ?? []).some((window) => window.resetsAt !== null && window.resetsAt <= now)) return undefined;
+    return { ...usage, blocked: false, checkedAt: at };
   }
 
   /** The person's "Try again now": the engine's hold ends at once, so the next turn goes to it. A refusal holds it again. */

@@ -1,13 +1,6 @@
 // Security: model text never turns an arbitrary local path into a browser request; transcript paths resolve through
 // attachmentImageUrl.
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
@@ -17,7 +10,6 @@ import {
   ExternalLink,
   Eye,
   FileText,
-  FolderOpen,
   ImageOff,
   LoaderCircle,
   Maximize2,
@@ -37,7 +29,10 @@ import { serverErrorText } from "@/lib/server-error";
 import { CopyImageButton } from "./CopyImageButton";
 import { FilePreviewButton } from "./FilePreviewButton";
 import { chipNameAction, SaveIconButton, useHtmlPreview } from "./HtmlFilePreview";
-import { ImageLoading } from "./ImageLoading"; import { openLinkedFolder } from "./RevealOriginalMenu";
+import { ImageLoading } from "./ImageLoading"; import { OutsideWorkspaceFile } from "./OutsideWorkspacePreview"; import { openLinkedFolder } from "./RevealOriginalMenu"; import { isPlaceId } from "@/lib/place-chat"; import { serverFetch } from "@/lib/relay-server";
+import { usePreviewZoom } from "./preview-zoom";
+
+export { OutsideWorkspaceFile };
 
 export interface PreviewImage {
   src: string;
@@ -203,7 +198,7 @@ export function messageImagePreviewUrl(
 
 export async function messageImageOutsideWorkspace(src: string): Promise<boolean> {
   try {
-    const response = await fetch(src, { cache: "no-store" });
+    const response = await serverFetch(src, { cache: "no-store" });
     if (response.ok) {
       await response.body?.cancel();
       return false;
@@ -224,20 +219,25 @@ export async function requestMessageFile(
   filePath: string,
   message: MessageAttachmentContext,
   signal: AbortSignal,
-  options?: { entry?: string; list?: boolean; mediaLink?: boolean },
+  options?: { entry?: string; list?: boolean; mediaLink?: boolean; allowOutsideWorkspace?: boolean },
 ): Promise<Response> {
-  const response = await fetch(`/api/threads/${encodeURIComponent(message.threadId)}/messages/${encodeURIComponent(message.messageId)}/file`, {
+  const response = await serverFetch(`/api/threads/${encodeURIComponent(message.threadId)}/messages/${encodeURIComponent(message.messageId)}/file`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       path: filePath,
-      ...(options?.entry !== undefined ? { entry: options.entry } : options?.list ? { listFolder: true } : options?.mediaLink ? { media: true } : {}),
+      ...(options?.allowOutsideWorkspace ? { allowOutsideWorkspace: true } : {}),
+      ...(options?.entry !== undefined ? { entry: options.entry } : options?.allowOutsideWorkspace ? {} : options?.list ? { listFolder: true } : options?.mediaLink ? { media: true } : {}),
     }),
     signal,
   });
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { error?: string; code?: string } | null;
-    throw Object.assign(new Error(serverErrorText(body, body?.error ?? t("attach.downloadFailed"))), { code: body?.code, status: response.status });
+    const body = await response.json().catch(() => null) as { error?: string; code?: string; canOpenOutside?: unknown } | null;
+    throw Object.assign(new Error(serverErrorText(body, body?.error ?? t("attach.downloadFailed"))), {
+      code: body?.code,
+      status: response.status,
+      ...(body?.canOpenOutside === true ? { canOpenOutside: true } : {}),
+    });
   }
   return response;
 }
@@ -254,6 +254,7 @@ export function useLocalFileSave(filePath: string, name?: string, message?: Mess
   const [reason, setReason] = useState("");
   const [savedTo, setSavedTo] = useState("");
   const [failureCode, setFailureCode] = useState<unknown>(undefined);
+  const [canOpenOutside, setCanOpenOutside] = useState(false);
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const request = useRef<AbortController | null>(null);
   const saving = useRef(false);
@@ -275,11 +276,12 @@ export function useLocalFileSave(filePath: string, name?: string, message?: Mess
     setReason("");
     setSavedTo("");
     setFailureCode(undefined);
+    setCanOpenOutside(false);
     setFolder(null);
     setState("idle");
   }, [filePath, entry, message?.messageId, message?.threadId]);
 
-  const save = useCallback(async () => {
+  const save = useCallback(async (options?: { allowOutsideWorkspace?: boolean }) => {
     if (saving.current) return;
     if (!message) {
       setReason(t("attach.unavailableOld"));
@@ -293,17 +295,23 @@ export function useLocalFileSave(filePath: string, name?: string, message?: Mess
     }
     setReason("");
     setFailureCode(undefined);
+    setCanOpenOutside(false);
     setState("saving");
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     try {
-      const response = await requestMessageFile(filePath, message, controller.signal, entry === undefined ? { list: true } : { entry });
+      const requestOptions = entry !== undefined
+        ? { entry }
+        : options?.allowOutsideWorkspace
+          ? { allowOutsideWorkspace: true }
+          : { list: true };
+      const response = await requestMessageFile(filePath, message, controller.signal, requestOptions);
       if (response.headers.get("x-openmausbot-folder") === "1") {
         const listing = await response.json() as MessageFolderListing;
         if (!mounted.current || controller.signal.aborted) return;
         setState("idle");
-        if (!(await openLinkedFolder(filePath)) && !controller.signal.aborted) setFolder(listing); // Security: only a path this message's route just authorized reaches the desktop bridge.
+        if (!(!isPlaceId(message.threadId) && await openLinkedFolder(filePath)) && !controller.signal.aborted) setFolder(listing); // Security: only a path this message's route just authorized reaches the desktop bridge.
         return;
       }
       const blob = await response.blob();
@@ -341,6 +349,7 @@ export function useLocalFileSave(filePath: string, name?: string, message?: Mess
       if (!mounted.current || controller.signal.aborted) return;
       setReason(error instanceof Error ? error.message : t("attach.saveFailed"));
       setFailureCode((error as { code?: unknown } | null)?.code);
+      setCanOpenOutside((error as { canOpenOutside?: unknown } | null)?.canOpenOutside === true);
       setState("failed");
     } finally {
       if (request.current === controller) {
@@ -351,7 +360,7 @@ export function useLocalFileSave(filePath: string, name?: string, message?: Mess
   }, [filePath, entry, message?.messageId, message?.threadId, name]);
 
   const outsideWorkspace = failureCode === "outside_workspace"; // Retrying can't move a file into the folder or make it smaller.
-  return { state, reason, savedTo, outsideWorkspace, retryable: state === "failed" && !outsideWorkspace && failureCode !== "file_too_large", folder, save };
+  return { state, reason, savedTo, outsideWorkspace, canOpenOutside, retryable: state === "failed" && !outsideWorkspace && failureCode !== "file_too_large", folder, save };
 }
 
 export function saveFailureText(save: { reason: string; outsideWorkspace: boolean }): string {
@@ -372,13 +381,13 @@ function MessageFolderFile({ folderPath, name, bytes, message }: {
 }) {
   const save = useLocalFileSave(folderPath, name, message, name);
   return (
-    <li className="flex min-w-0 flex-wrap items-center gap-x-1.5">
+    <li className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5">
       <button
         type="button"
         onClick={() => void save.save()}
         disabled={save.state === "saving"}
         aria-label={t("attach.saveAria", { name })}
-        className="inline-flex min-h-8 min-w-0 items-center gap-1 break-all text-start text-accent underline decoration-accent/40 hover:decoration-accent disabled:cursor-wait"
+        className="inline-flex min-h-8 min-w-0 max-w-full items-center gap-1 break-all text-start text-accent underline decoration-accent/40 hover:decoration-accent disabled:cursor-wait"
       >
         {save.state === "saving" ? (
           <LoaderCircle size={12} className="shrink-0 animate-spin" aria-hidden="true" />
@@ -389,7 +398,7 @@ function MessageFolderFile({ folderPath, name, bytes, message }: {
         )}
         {name}
       </button>
-      <span className="text-ink-secondary">{folderFileSize(bytes)}</span>
+      <span className="shrink-0 text-ink-secondary">{folderFileSize(bytes)}</span>
       {save.state === "failed" && <span role="alert" className="text-danger">{save.reason}</span>}
     </li>
   );
@@ -416,48 +425,6 @@ export function MessageFolderFiles({ folderPath, listing, message }: {
   );
 }
 
-const REVEALABLE_PATH = /^(?:\/(?!\/)|[a-zA-Z]:[\\/])/;
-function revealBridge(): NonNullable<Window["ogb"]>["revealInFolder"] {
-  const ogb = typeof window === "undefined" ? undefined : window.ogb;
-  return ogb?.remoteClient?.active ? undefined : ogb?.revealInFolder;
-}
-
-export function OutsideWorkspaceFile({ filePath }: { filePath: string }) {
-  const [problem, setProblem] = useState("");
-  const reveal = revealBridge();
-  if (!reveal || !REVEALABLE_PATH.test(filePath)) {
-    return (
-      <code title={t("attach.outsideWorkspacePath")} className="select-all break-all text-ink">
-        {filePath}
-      </code>
-    );
-  }
-  const show = async () => {
-    setProblem("");
-    try {
-      const result = await reveal(filePath);
-      if (result === "missing") setProblem(t("attach.revealMissing"));
-      else if (result !== "shown") setProblem(t("attach.revealFailed"));
-    } catch {
-      setProblem(t("attach.revealFailed"));
-    }
-  };
-  return (
-    <>
-      <button
-        type="button"
-        onClick={() => void show()}
-        title={filePath}
-        className="inline-flex items-center gap-1 text-accent underline decoration-accent/40 hover:decoration-accent"
-      >
-        <FolderOpen size={12} className="shrink-0" aria-hidden="true" />
-        {t("attach.showInFolder")}
-      </button>
-      {problem && <span role="alert" className="text-danger">{problem}</span>}
-    </>
-  );
-}
-
 export function AttachmentPreviewDialog({
   image,
   images,
@@ -477,6 +444,8 @@ export function AttachmentPreviewDialog({
   const [loadedSources, setLoadedSources] = useState<Set<string>>(() => new Set());
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const zoom = usePreviewZoom();
+  useLayoutEffect(() => zoom.reset(), [current.src, zoom.reset]);
 
   useLayoutEffect(() => {
     closeRef.current = onClose;
@@ -541,6 +510,7 @@ export function AttachmentPreviewDialog({
 
   return createPortal(
     <div
+      ref={zoom.overlay}
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-6"
       onMouseDown={(event) => event.target === event.currentTarget && onClose()}
     >
@@ -595,7 +565,7 @@ export function AttachmentPreviewDialog({
             </button>
           </div>
         </header>
-        <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 sm:p-8">
+        <div ref={zoom.stage} className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 sm:p-8">
           {!loaded && !failed && (
             <div className="absolute inset-4 flex animate-pulse items-center justify-center rounded-xl bg-white/[0.055] sm:inset-8" role="status">
               <span className="flex items-center gap-2 text-[13px] text-white/55">
@@ -618,6 +588,8 @@ export function AttachmentPreviewDialog({
           ) : (
             <img
               key={`${current.src}:${attempt}`}
+              ref={zoom.image}
+              style={zoom.style}
               src={current.src}
               alt={current.name}
               onLoad={() => setLoadedSources((sources) => new Set(sources).add(current.src))}
@@ -891,15 +863,15 @@ export function MarkdownImagePreview({
   );
 }
 
-export function AttachedFileChip({ file, message, linked = false, compact = false, className }: {
-  file: TranscriptFileAttachment;
+export function AttachedFileChip({ file, message, linked = false, compact = false, className, note }: {
+  file: TranscriptFileAttachment & { shownPath?: string };
   message?: MessageAttachmentContext;
   linked?: boolean;
   compact?: boolean;
-  className?: string;
+  className?: string; note?: string; // note: a quiet word after the name, such as the conversation it came from
 }) {
   const save = useLocalFileSave(file.path, file.name, message);
-  const preview = useHtmlPreview(file.path, file.name, message);
+  const preview = useHtmlPreview(file.path, file.name, message, file.shownPath);
   const failed = save.state === "failed";
   if (compact) return <CompactFileChip file={file} message={message} linked={linked} save={save} preview={preview} className={className} />;
   if (!message || (!file.private && !linked)) {
@@ -914,7 +886,7 @@ export function AttachedFileChip({ file, message, linked = false, compact = fals
   return (
     <div
       title={save.state === "saved" && save.savedTo ? t("attach.savedTo", { path: save.savedTo }) : file.name}
-      className={cn("max-w-[280px] overflow-hidden rounded-lg border border-hairline/40 bg-inset/70 text-[12px] text-ink-secondary", className)}
+      className={cn("max-w-full sm:max-w-[280px] overflow-hidden rounded-lg border border-hairline/40 bg-inset/70 text-[12px] text-ink-secondary", className)}
     >
       <div className="flex items-center pe-1">
         <button
@@ -923,7 +895,7 @@ export function AttachedFileChip({ file, message, linked = false, compact = fals
           className="flex min-h-10 min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left transition-colors hover:bg-raised/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60 disabled:cursor-wait disabled:hover:bg-transparent"
         >
           <FileText size={14} className="shrink-0" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate text-ink">{file.name}</span>
+          <span className="min-w-0 flex-1 truncate text-ink">{file.name}</span>{note && <span className="min-w-0 max-w-[45%] shrink truncate text-[11px] text-ink-tertiary">{note}</span>}
           {preview.opens ? <Eye size={13} className="shrink-0" /> : save.state === "saving" ? (
             <LoaderCircle size={13} className="shrink-0 animate-spin" />
           ) : save.state === "saved" ? (
@@ -934,7 +906,7 @@ export function AttachedFileChip({ file, message, linked = false, compact = fals
             <Download size={13} className="shrink-0" />
           )}
         </button>
-        {preview.opens ? <SaveIconButton name={file.name} save={save} retryable={save.retryable} /> : <FilePreviewButton path={file.path} name={file.name} message={message} />}
+        {preview.opens ? <SaveIconButton name={file.name} save={save} retryable={save.retryable} /> : <FilePreviewButton path={file.path} shownPath={file.shownPath} name={file.name} message={message} />}
         {preview.dialog}
       </div>
       {save.state !== "idle" && (
@@ -952,7 +924,11 @@ export function AttachedFileChip({ file, message, linked = false, compact = fals
               : saveFailureText(save)}
           {failed && save.outsideWorkspace && (
             <div className="mt-1 flex flex-wrap items-center gap-x-1.5">
-              <OutsideWorkspaceFile filePath={file.path} />
+              <OutsideWorkspaceFile
+                filePath={file.shownPath ?? file.path}
+                onOpenOutside={save.canOpenOutside ? () => void save.save({ allowOutsideWorkspace: true }) : undefined}
+                openOutsideLabel={t("attach.saveOutsideFile")}
+              />
             </div>
           )}
         </div>
@@ -961,10 +937,10 @@ export function AttachedFileChip({ file, message, linked = false, compact = fals
   );
 }
 
-const FILE_CHIP = "inline-flex h-7 max-w-[16rem] items-center rounded-full bg-ink/[0.06] text-[13px] leading-none text-ink-secondary";
+const FILE_CHIP = "inline-flex h-7 max-w-full sm:max-w-[16rem] items-center rounded-full bg-ink/[0.06] text-[13px] leading-none text-ink-secondary";
 
 function CompactFileChip({ file, message, linked, save, preview, className }: {
-  file: TranscriptFileAttachment;
+  file: TranscriptFileAttachment & { shownPath?: string };
   message?: MessageAttachmentContext;
   linked: boolean;
   save: ReturnType<typeof useLocalFileSave>;
@@ -991,7 +967,7 @@ function CompactFileChip({ file, message, linked, save, preview, className }: {
         <button
           type="button"
           {...chipNameAction(preview, save, file.name, save.retryable)}
-          className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full ps-2.5 pe-2 transition-colors hover:bg-ink/[0.06] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-wait"
+          className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full ps-2.5 pe-2 transition-colors hover:bg-ink/[0.06] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-wait"
         >
           <FileText size={14} className="shrink-0" aria-hidden="true" />
           {name}
@@ -1005,14 +981,20 @@ function CompactFileChip({ file, message, linked, save, preview, className }: {
             <Download size={13} className="shrink-0" aria-hidden="true" />
           )}
         </button>
-        {preview.opens ? <SaveIconButton name={file.name} save={save} retryable={save.retryable} /> : <FilePreviewButton path={file.path} name={file.name} message={message} />}
+        {preview.opens ? <SaveIconButton name={file.name} save={save} retryable={save.retryable} /> : <FilePreviewButton path={file.path} shownPath={file.shownPath} name={file.name} message={message} />}
         {preview.dialog}
       </span>
       {save.state !== "idle" && save.state !== "saved" && (
         <span role={failed ? "alert" : "status"} className={cn("px-2.5 text-[12px]", failed ? "text-danger" : "text-ink-secondary")}>
           {save.state === "saving" ? t("attach.downloading") : saveFailureText(save)}
           {failed && save.outsideWorkspace && (
-            <span className="ms-1.5 inline-flex flex-wrap items-center gap-x-1.5"><OutsideWorkspaceFile filePath={file.path} /></span>
+            <span className="ms-1.5 inline-flex flex-wrap items-center gap-x-1.5">
+              <OutsideWorkspaceFile
+                filePath={file.shownPath ?? file.path}
+                onOpenOutside={save.canOpenOutside ? () => void save.save({ allowOutsideWorkspace: true }) : undefined}
+                openOutsideLabel={t("attach.saveOutsideFile")}
+              />
+            </span>
           )}
         </span>
       )}
