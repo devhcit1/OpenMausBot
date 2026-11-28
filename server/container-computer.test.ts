@@ -41,6 +41,7 @@ import {
 } from "./container-computer.ts";
 import { DESKTOP_FLAGS_LABEL, DESKTOP_FLAGS_VERSION, dockerSecurityIsHardened, podmanSecurityIsHardened } from "./container-isolation.ts";
 import { PIDS_LIMIT } from "./container-limits.ts";
+import { DATA_DIR } from "./config.ts";
 
 function runner(responses: Record<string, string | Error>) {
   const calls: string[] = [];
@@ -219,6 +220,7 @@ describe("managed image preparation", () => {
     expect(context).toBeDefined();
     const buildFlags = runtime === "container" ? [] : ["--force-rm"];
     expect(calls[buildIndex]).toEqual([runtime, "build", ...buildFlags, "-t", IMAGE, context]);
+    expect(context!.startsWith(join(DATA_DIR, "image-builds"))).toBe(true);
     expect(existsSync(context!)).toBe(false);
   });
 

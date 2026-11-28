@@ -3,7 +3,6 @@ import { execFileInGroupAsync } from "./group-exec.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { augmentedPath, resolveCliSpawn } from "./env-path.ts";
@@ -856,9 +855,17 @@ async function hasBaseImage(runtime: Runtime, runner: CommandRunner): Promise<bo
   return runner(runtime, ["image", "inspect", BASE_IMAGE], 30_000).then(() => true, () => false);
 }
 
+/** Not tmpdir(): under systemd's PrivateTmp the server's /tmp is its own, and rootless Podman (5.x) runs a build in the
+ * mount namespace of its long-lived pause process, which sees the host's /tmp, so the context would not exist for it. */
+async function imageBuildRoot(): Promise<string> {
+  const root = join(DATA_DIR, "image-builds");
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  return root;
+}
+
 async function prepareManagedImage(runtime: Runtime, runner: CommandRunner): Promise<void> {
   if (!await hasBaseImage(runtime, runner)) await runner(runtime, baseImagePullArgs(runtime), 10 * 60_000);
-  const context = await mkdtemp(join(tmpdir(), "openmausbot-cua-image-"));
+  const context = await mkdtemp(join(await imageBuildRoot(), "openmausbot-cua-image-"));
   try {
     await writeFile(join(context, "Dockerfile"), managedImageDockerfile(), { mode: 0o600 });
     await runner(runtime, ["build", ...(runtime === "container" ? [] : ["--force-rm"]), "-t", IMAGE, context], 10 * 60_000); // the legacy builder keeps a failed step's container without --force-rm
