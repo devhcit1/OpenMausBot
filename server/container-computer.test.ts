@@ -436,6 +436,16 @@ describe("containerComputerStatus", () => {
     });
   });
 
+  it("keeps Podman on Windows when looking it up ran out of time, so a busy disk does not take the Local VM away", async () => {
+    const fake = runner({
+      "where.exe podman": Object.assign(new Error("Command failed: where.exe podman"), { killed: true, code: null, signal: "SIGTERM" }),
+      "where.exe docker": Object.assign(new Error("Command failed: where.exe docker"), { code: 1 }),
+      "podman info --format json": '{"host":{"arch":"amd64"}}\n',
+    });
+
+    expect(await containerRuntimeStatus(fake.run, "win32")).toEqual({ runtime: "podman", available: ["podman"], daemonUp: true });
+  });
+
   it.each(["exact", "legacy", "missing-effective", "missing-bounding", "extra-effective", "extra-bounding"])(
     "checks Podman-on-Windows readiness with %s capabilities and a WSL-translated durable mount", async (caps) => {
     const derived = perBotLocalVmTarget("bot-win");

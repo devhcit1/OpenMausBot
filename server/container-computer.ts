@@ -253,9 +253,15 @@ async function installed(
   try {
     await runner(platform === "win32" ? "where.exe" : "/usr/bin/which", [cmd], 4000);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return killedByTimeout(error);
   }
+}
+
+/** Node's execFile sets `killed` when it ends the child at its timeout. A lookup cut short there (where.exe on a busy
+ * Windows disk) says nothing about whether the runtime is installed, so it is not taken for a missing one. */
+function killedByTimeout(error: unknown): boolean {
+  return (error as { killed?: unknown } | null)?.killed === true;
 }
 
 export interface ContainerRuntimeStatus {
