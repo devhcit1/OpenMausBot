@@ -220,7 +220,7 @@ describe("managed image preparation", () => {
     expect(context).toBeDefined();
     const buildFlags = runtime === "container" ? [] : ["--force-rm"];
     expect(calls[buildIndex]).toEqual([runtime, "build", ...buildFlags, "-t", IMAGE, context]);
-    expect(context!.startsWith(join(DATA_DIR, "image-builds"))).toBe(true);
+    expect(context!.startsWith(join(DATA_DIR, "container-tmp"))).toBe(true);
     expect(existsSync(context!)).toBe(false);
   });
 

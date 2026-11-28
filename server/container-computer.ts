@@ -225,13 +225,22 @@ LABEL ${MANAGED_LABEL}="1" \\
 `;
 }
 
+/** Not /tmp or /var/tmp: under systemd's PrivateTmp both are the service's own, and rootless Podman (5.x) runs in the
+ * mount namespace of its long-lived pause process, which can hold an earlier run's private folders, deleted since.
+ * A build context there "must be a directory", and buildah's RUN cannot make its folder in /var/tmp. */
+async function runtimeTmpDir(): Promise<string> {
+  const dir = join(DATA_DIR, "container-tmp");
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
 export async function sh(cmd: string, args: string[], timeout = 8000): Promise<{ stdout: string }> {
   const resolved = resolveCliSpawn(cmd, args);
   const { stdout } = await run(resolved.command, resolved.args, {
     timeout,
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
-    env: { ...process.env, PATH: augmentedPath() },
+    env: { ...process.env, PATH: augmentedPath(), ...(cmd === "podman" && process.platform === "linux" ? { TMPDIR: await runtimeTmpDir() } : {}) },
   });
   return { stdout };
 }
@@ -855,17 +864,9 @@ async function hasBaseImage(runtime: Runtime, runner: CommandRunner): Promise<bo
   return runner(runtime, ["image", "inspect", BASE_IMAGE], 30_000).then(() => true, () => false);
 }
 
-/** Not tmpdir(): under systemd's PrivateTmp the server's /tmp is its own, and rootless Podman (5.x) runs a build in the
- * mount namespace of its long-lived pause process, which sees the host's /tmp, so the context would not exist for it. */
-async function imageBuildRoot(): Promise<string> {
-  const root = join(DATA_DIR, "image-builds");
-  await mkdir(root, { recursive: true, mode: 0o700 });
-  return root;
-}
-
 async function prepareManagedImage(runtime: Runtime, runner: CommandRunner): Promise<void> {
   if (!await hasBaseImage(runtime, runner)) await runner(runtime, baseImagePullArgs(runtime), 10 * 60_000);
-  const context = await mkdtemp(join(await imageBuildRoot(), "openmausbot-cua-image-"));
+  const context = await mkdtemp(join(await runtimeTmpDir(), "openmausbot-cua-image-"));
   try {
     await writeFile(join(context, "Dockerfile"), managedImageDockerfile(), { mode: 0o600 });
     await runner(runtime, ["build", ...(runtime === "container" ? [] : ["--force-rm"]), "-t", IMAGE, context], 10 * 60_000); // the legacy builder keeps a failed step's container without --force-rm
