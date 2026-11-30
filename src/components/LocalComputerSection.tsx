@@ -652,6 +652,7 @@ function ActionButton({
 }
 
 // Mirrors localVm.idleTimeoutMinutes in server/config.ts; the server is the authority.
+const MAX_LOCAL_VM_MAX_INSTANCES = 32;
 const MIN_LOCAL_VM_IDLE_TIMEOUT_MINUTES = 5;
 const MAX_LOCAL_VM_IDLE_TIMEOUT_MINUTES = 1_440;
 const DEFAULT_LOCAL_VM_IDLE_TIMEOUT_MINUTES = 480;
@@ -1283,7 +1284,7 @@ export function LocalComputerSection({ privateOnly = false }: { privateOnly?: bo
               disabled={!status || policyPending}
               onChange={(event) => void savePolicy(status?.mode ?? "shared", Number(event.target.value))}
             >
-              {[1, 2, 3, 4, 5, 6, 7, 8].map((value) => <option key={value} value={value}>{value}</option>)}
+              {Array.from({ length: MAX_LOCAL_VM_MAX_INSTANCES }, (_unused, index) => index + 1).map((value) => <option key={value} value={value}>{value}</option>)}
             </Select>
           </div>
         )}

@@ -636,17 +636,17 @@ describe("configuration boundaries", () => {
     expect(parseConfigPatch({ localVm: { maxInstances: 5 } })).toEqual({
       localVm: { maxInstances: 5 },
     });
-    expect(parseConfigPatch({ localVm: { mode: "per-bot", maxInstances: 8 } })).toEqual({
-      localVm: { mode: "per-bot", maxInstances: 8 },
+    expect(parseConfigPatch({ localVm: { mode: "per-bot", maxInstances: 32 } })).toEqual({
+      localVm: { mode: "per-bot", maxInstances: 32 },
     });
     expect(localVmMode({ localVm: { mode: "per-bot" } })).toBe("per-bot");
     expect(localVmMaxInstances({ localVm: { maxInstances: 3 } })).toBe(3);
   });
 
   it("names the per-bot desktop limit once every allowed desktop exists", () => {
-    const cfg = { localVm: { mode: "per-bot" as const, maxInstances: 8 } };
-    expect(perBotLocalVmLimitProblem(cfg, 7)).toBeNull();
-    expect(perBotLocalVmLimitProblem(cfg, 8)).toBe("The per-bot Local VM limit is 8 — delete an unused bot VM");
+    const cfg = { localVm: { mode: "per-bot" as const, maxInstances: 32 } };
+    expect(perBotLocalVmLimitProblem(cfg, 31)).toBeNull();
+    expect(perBotLocalVmLimitProblem(cfg, 32)).toBe("The per-bot Local VM limit is 32 — delete an unused bot VM");
     expect(perBotLocalVmLimitProblem({}, 2)).toBe(
       "The per-bot Local VM limit is 2 — delete an unused bot VM or raise the limit in App Settings",
     );
@@ -728,7 +728,7 @@ describe("configuration boundaries", () => {
     expect(showToolCallsEnabled({ features: { showToolCalls: true } })).toBe(true);
   });
 
-  it.each([0, 1.5, 9, "2", null])("rejects an invalid per-bot VM limit: %j", (maxInstances) => {
+  it.each([0, 1.5, 33, "2", null])("rejects an invalid per-bot VM limit: %j", (maxInstances) => {
     expect(() => parseConfigPatch({ localVm: { maxInstances } })).toThrow("localVm.maxInstances");
   });
 
