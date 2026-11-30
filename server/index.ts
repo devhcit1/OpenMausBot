@@ -11507,11 +11507,13 @@ async function readyLocalVmForTurn(botId: string, target: LocalVmTarget, isCurre
     broadcast({ kind: "computer", botId, state: "provisioning" });
     try {
       status = await containerComputerAction(action, undefined, undefined, target, localVmResources(cfg));
-    } catch {
+    } catch (error) {
+      console.warn(`local-vm: ${action} of ${target.containerName} for a turn failed: ${error instanceof Error ? error.message : String(error)}`);
       // `run` can throw after the container exists, so arm the idle backstop anyway.
       localVmIdleFor(target).touch();
       return { ...status, problem: "The container runtime could not start the Local VM. Check the runtime and try again" };
     }
+    if (status.container !== "running") console.warn(`local-vm: ${target.containerName} is ${status.container} right after ${action} for a turn: ${status.problem ?? `see ${status.runtime} logs ${target.containerName}`}`);
   } finally {
     if (ownsProvision) localVmProvisionBusy = false;
     localVmLifecycleBusy.delete(target.key);

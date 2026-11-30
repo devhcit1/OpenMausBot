@@ -4,7 +4,7 @@ import { viewerTargetId } from "../../shared/desktop-viewer";
 import { Switch } from "./SettingsPrimitives";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
-import { waitForLocalVmReady } from "@/lib/local-vm-readiness";
+import { localVmStartFailure, waitForLocalVmReady } from "@/lib/local-vm-readiness";
 import { CalendarClock, ChevronRight, Columns2, Globe, Hand, Loader2, Maximize2, Monitor, Moon, Power, Settings, X } from "lucide-react";
 import { api, ApiError, currentTaskBot, useStore, type Bot, type ConfigStatus } from "@/state/store";
 import { setAdvancedMode, useAdvancedMode } from "@/lib/interface-mode";
@@ -283,6 +283,7 @@ export function ComputerPanel({
   const vmResumable = phase === "vm-unavailable" && vmStatus?.resumable === true;
   const vmReadinessAttempts = useRef(0);
   const vmActionController = useRef<AbortController | null>(null);
+  const vmStartFailed = useRef(false);
   useEffect(() => {
     if (vmActionController.current?.signal.aborted) {
       vmActionController.current = null;
@@ -426,6 +427,7 @@ export function ComputerPanel({
           setVmStatus(status);
           if (status.ready) {
             vmReadinessAttempts.current = 0;
+            vmStartFailed.current = false;
             setPhase("vm");
           } else if (
             status.container === "running" &&
@@ -448,7 +450,7 @@ export function ComputerPanel({
               status.container === "missing" &&
               status.image &&
               status.create_supported;
-            setError(canCreateHere || status.resumable ? null : new LocalizedPanelError(
+            if (!vmStartFailed.current) setError(canCreateHere || status.resumable ? null : new LocalizedPanelError(
               "computer.err.vmOpenSettings", status.problem, "computer.err.vmNotReady",
             ));
             setPhase("vm-unavailable");
@@ -973,6 +975,7 @@ export function ComputerPanel({
     setPending(action);
     setError(null);
     vmReadinessAttempts.current = 0;
+    vmStartFailed.current = false;
     try {
       if (action === "vm-recreate" || action === "vm-delete") {
         await api(`/api/bots/${bot.id}/local-computer/remove`, {
@@ -991,7 +994,7 @@ export function ComputerPanel({
           signal: controller.signal,
         });
         const status = await waitForLocalVmReady(started, () => api(threadPath("local-computer"), { signal: controller.signal }), controller.signal);
-        if (!status.ready) throw new Error(status.problem ?? t("computer.err.vmNotReady"));
+        if (!status.ready) throw localVmStartFailure(status);
         setVmStatus(status);
         setPhase("vm");
       } else {
@@ -1000,7 +1003,8 @@ export function ComputerPanel({
       }
     } catch (e) {
       if (controller.signal.aborted) return;
-      setError(e instanceof Error ? e.message : String(e));
+      vmStartFailed.current = action !== "vm-delete";
+      setError(e instanceof LocalizedPanelError ? e : e instanceof Error ? e.message : String(e));
       setPhase("vm-unavailable");
     } finally {
       if (vmActionController.current === controller && !controller.signal.aborted) {

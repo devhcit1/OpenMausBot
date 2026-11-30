@@ -402,6 +402,9 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
         }
         if (action === "remove") await keepSignInsBeforeRemove(target);
         const status = await containerComputerAction(action, undefined, undefined, target, localVmResources(cfg));
+        if ((action === "run" || action === "start") && status.container !== "running") {
+          console.warn(`local-vm: ${target.containerName} is ${status.container} right after ${action}: ${status.problem ?? `see ${status.runtime} logs ${target.containerName}`}`);
+        }
         if (action === "run" || action === "start") {
           localVmSeen.add(target.key);
           localVmIdleFor(target).touch();
