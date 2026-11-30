@@ -13,6 +13,11 @@ describe("the Local VM's exec tool", () => {
     expect(withVmExecTool(listed)).toBe(listed);
   });
 
+  it("is not added when Cua Driver lists no tools, so that turn fails instead of running without the screen", () => {
+    const empty = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [] } });
+    expect(withVmExecTool(empty)).toBe(empty);
+  });
+
   it("leaves every other answer as it came", () => {
     const call = JSON.stringify({ jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: "\"tools\"" }] } });
     expect(withVmExecTool(call)).toBe(call);

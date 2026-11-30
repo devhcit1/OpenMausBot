@@ -39,7 +39,8 @@ export function vmShellArgs(container: string, command: string, display: string,
   ];
 }
 
-/** Adds the exec tool to a tools/list answer; any other line passes unchanged. */
+/** Adds the exec tool to a tools/list answer that lists Cua Driver's tools: an empty one is a desktop with no controls,
+ * which fails the turn rather than leave the bot a shell and no screen. Any other line passes unchanged. */
 export function withVmExecTool(line: string): string {
   if (!line.includes('"tools"')) return line;
   let frame: { result?: { tools?: Array<{ name?: unknown }> } };
@@ -49,7 +50,7 @@ export function withVmExecTool(line: string): string {
     return line;
   }
   const tools = frame?.result?.tools;
-  if (!Array.isArray(tools) || tools.some((tool) => tool?.name === VM_EXEC_TOOL.name)) return line;
+  if (!Array.isArray(tools) || tools.length === 0 || tools.some((tool) => tool?.name === VM_EXEC_TOOL.name)) return line;
   tools.push(VM_EXEC_TOOL);
   return JSON.stringify(frame);
 }
