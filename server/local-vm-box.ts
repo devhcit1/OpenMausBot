@@ -26,14 +26,17 @@ function desktopRelay(dataDir: string): DesktopRelay {
   return relay;
 }
 
-/** The Local VM's computer MCP for one conversation's engine: direct without the bot box, through its relay with it. */
+/** The Local VM's computer MCP for one conversation's engine: direct without the bot box, through its relay with it.
+ * `deskJournal`: its bridge records each call for the Skill Burger. */
 export async function containerComputerMcp(
   runtime: Runtime,
   owner: { botId: string; threadId: string },
   control?: { url: string; token: string },
   target: LocalVmTarget = SHARED_LOCAL_VM_TARGET,
+  deskJournal = false,
 ): Promise<ContainerMcpLaunch> {
-  const launch = mountContainerComputerMcp(runtime, control, target);
+  const mounted = mountContainerComputerMcp(runtime, control, target);
+  const launch = deskJournal && control ? { ...mounted, env: { ...mounted.env, OMB_COMPUTER_JOURNAL: "desk" } } : mounted;
   const dataDir = botBox.enabled() ? botBox.startOptions()?.dataDir : undefined;
   if (!dataDir) return launch;
   return desktopRelay(dataDir).attach(owner.botId, owner.threadId, launch);
