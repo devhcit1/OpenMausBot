@@ -5317,7 +5317,7 @@
   "vm.host.mac": "Mac",
   "vm.host.computer": "คอมพิวเตอร์",
   "vm.main.statusUnavailable": "ไม่มีสถานะ",
-  "vm.main.readyPerBot": "พร้อมใช้เดสก์ท็อปแยกตามบอท",
+  "vm.main.readyPerBot": "รันไทม์พร้อมแล้ว เดสก์ท็อปของแต่ละบอทอยู่ในแผงคอมพิวเตอร์ของบอทนั้น",
   "vm.main.perBotUnsupported": "โหมดแยกตามบอทต้องใช้ Docker หรือ Podman",
   "vm.main.ready": "พร้อมแล้ว",
   "vm.main.notReady": "ยังไม่พร้อม",
