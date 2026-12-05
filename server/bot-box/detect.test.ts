@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { startBotBoxAtBoot } from "./boot.ts";
 import type { BotBox } from "./box.ts";
-import { boxRequired, boxWanted, cloudRole, detectBox, type BoxDetection } from "./detect.ts";
+import { boxRequired, boxWanted, cloudRole, detectBox, podmanContainer, serverImage, type BoxDetection } from "./detect.ts";
 
 const tools = (found: Record<string, string>) => (name: string) => found[name] ?? null;
 
@@ -23,16 +23,51 @@ describe("deciding whether turns are boxed", () => {
     expect(detectBox({ env: { OMB_BOT_BOX: "1" }, ...working }).box).toBe("bwrap");
   });
 
-  it("treats required as on, and a server that requires the box refuses to start without it", async () => {
-    expect(boxWanted({ OMB_BOT_BOX: "required" })).toBe("on");
+  it("a host install that requires the box refuses to start without it; the server image keeps serving", async () => {
+    expect(boxWanted({ OMB_BOT_BOX: "required" })).toBe("required");
     expect(boxRequired({ OMB_BOT_BOX: " Required " })).toBe(true);
     expect(boxRequired({ OMB_BOT_BOX: "1" })).toBe(false);
     const boxThat = (detection: BoxDetection) => ({ start: async () => detection, enabled: () => false }) as unknown as BotBox;
     const off: BoxDetection = { box: "off", reason: "userns-refused", tools: null };
-    const boot = (box: BotBox, OMB_BOT_BOX: string) => startBotBoxAtBoot({ dataDir: "/nowhere", port: 1, box, env: { OMB_BOT_BOX }, selfCheck: false, log: () => {} });
+    const boot = (box: BotBox, OMB_BOT_BOX: string, image: Record<string, string> = {}) => startBotBoxAtBoot({ dataDir: "/nowhere", port: 1, box, env: { OMB_BOT_BOX, ...image }, selfCheck: false, log: () => {} });
     await expect(boot(boxThat(off), "required")).rejects.toThrow("required (OMB_BOT_BOX=required) but off (userns-refused)");
+    await expect(boot(boxThat(off), "required", { OMB_SERVER_IMAGE: "1" })).resolves.toBeUndefined();
     await expect(boot(boxThat(off), "1")).resolves.toBeUndefined();
     await expect(boot(boxThat({ box: "bwrap", reason: null, tools: { bwrap: "/usr/bin/bwrap", socat: null } }), "required")).resolves.toBeUndefined();
+  });
+
+  it("tries the box by default in the server image (OMB_SERVER_IMAGE=1), takes `required` as on, and leaves every other place alone", () => {
+    const working = { platform: "linux" as const, probe: () => true, which: tools({ bwrap: "/usr/bin/bwrap", socat: "/usr/bin/socat" }) };
+    const refusing = { platform: "linux" as const, probe: () => false, which: tools({ bwrap: "/usr/bin/bwrap" }) };
+    expect(serverImage({ OMB_SERVER_IMAGE: "1" })).toBe(true);
+    expect(serverImage({ OMB_IMAGE: "server" })).toBe(true);
+    // An install's .env names the image in OMB_IMAGE; loaded into the container, it never hides the image's own marker.
+    expect(serverImage({ OMB_SERVER_IMAGE: "1", OMB_IMAGE: "ghcr.io/milind-soni/openmausbot:v0.1.186" })).toBe(true);
+    expect(serverImage({ OMB_IMAGE: "ghcr.io/milind-soni/openmausbot:v0.1.186" })).toBe(false);
+    expect(serverImage({ OMB_IMAGE: "ghcr.io/milind-soni/openmausbot:v0.1.182" })).toBe(false);
+    expect(boxWanted({ OMB_BOT_BOX: "required" })).toBe("required");
+    expect(boxWanted({ OMB_BOT_BOX: " Required " })).toBe("required");
+    expect(detectBox({ env: { OMB_IMAGE: "server" }, ...working }).box).toBe("bwrap");
+    expect(detectBox({ env: { OMB_IMAGE: "server" }, ...refusing })).toEqual({ box: "off", reason: "userns-refused", tools: null });
+    expect(detectBox({ env: { OMB_IMAGE: "server", OMB_BOT_BOX: "0" }, ...working })).toEqual({ box: "off", reason: "switched-off", tools: null });
+    expect(detectBox({ env: { OMB_BOT_BOX: "required" }, ...working }).box).toBe("bwrap");
+    expect(detectBox({ env: { OMB_BOT_BOX: "required" }, ...refusing }).reason).toBe("userns-refused");
+    // The desktop app and a server run from source: no bwrap is even looked for.
+    let looked = false;
+    expect(detectBox({ env: {}, platform: "linux", probe: () => true, which: () => { looked = true; return "/usr/bin/bwrap"; } })).toEqual({ box: "off", reason: "not-cloud", tools: null });
+    expect(looked).toBe(false);
+  });
+
+  it("does not try the box by itself in the server image under Podman; OMB_BOT_BOX=1 or required still do", () => {
+    const working = { platform: "linux" as const, probe: () => true, which: tools({ bwrap: "/usr/bin/bwrap", socat: "/usr/bin/socat" }) };
+    expect(podmanContainer({ container: "podman" })).toBe(true);
+    expect(podmanContainer({ OMB_PODMAN_SERVICE: "/home/maus/openmausbot" })).toBe(true);
+    expect(podmanContainer({ container: "docker" })).toBe(false);
+    expect(detectBox({ env: { OMB_SERVER_IMAGE: "1", container: "podman" }, ...working })).toEqual({ box: "off", reason: "podman", tools: null });
+    expect(detectBox({ env: { OMB_SERVER_IMAGE: "1", OMB_PODMAN_SERVICE: "/srv/omb" }, ...working })).toEqual({ box: "off", reason: "podman", tools: null });
+    expect(detectBox({ env: { OMB_SERVER_IMAGE: "1", container: "podman", OMB_BOT_BOX: "1" }, ...working }).box).toBe("bwrap");
+    expect(detectBox({ env: { OMB_SERVER_IMAGE: "1", container: "podman", OMB_BOT_BOX: "required" }, ...working }).box).toBe("bwrap");
+    expect(detectBox({ env: { OMB_CLOUD_ROLE: "home", container: "podman" }, ...working }).box).toBe("bwrap");
   });
 
   it("never runs unboxed turns by surprise: no bwrap, a refusing kernel or another platform report off with the reason", () => {

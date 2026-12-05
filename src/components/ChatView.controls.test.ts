@@ -156,10 +156,11 @@ describe("the Simple header", () => {
       expect(pill[1]).toContain(">Pepper</span>");
       expect(pill[1]).toContain('data-chathead-elsewhere="true"');
       expect(shell[0].match(/class="([^"]*)"/)![1]!.split(" ")).toEqual(expect.arrayContaining(["rounded-full", "bg-composer", "ring-[0.5px]", "shadow-(--shadow-float)", "p-[5.5px]"]));
-      // A bot with two threads names the one on screen beside it, which opens the others in a menu.
+      // A bot with two threads names the one on screen beside it, which opens the others in a menu; the open side
+      // thread can be archived from it, just above New thread.
       expect(threads).toContain("data-chathead-conversation");
       const switcher = fixture.menus.find((menu) => menu.ariaLabel === "Pepper threads")!;
-      expect(switcher.items.map((item) => item.key)).toEqual(busyElsewhere.tasks!.map((task) => `thread:${task.threadId}`).concat("new-thread"));
+      expect(switcher.items.map((item) => item.key)).toEqual(busyElsewhere.tasks!.map((task) => `thread:${task.threadId}`).concat("archive-thread", "new-thread"));
       expect(identity.replace(pill[0], "")).not.toMatch(/<(button|a)[\s>]/);
       for (const gone of ["data-chathead-role", "data-background-activity", "data-chathead-back", 'data-testid="chat-more"']) {
         expect(simple, gone).not.toContain(gone);
@@ -490,7 +491,7 @@ describe("thread control placement", () => {
     } as InstanceInfo;
     const markup = renderToStaticMarkup(createElement(FailedTurnRow, { tool: { name: "error: Not logged in · Please run /login", ok: false, setup: true }, engine: claude, onRetry: () => {} }));
     expect(markup).toContain(">Claude isn&#x27;t signed in yet. Sign in below, then send your message again.</span>");
-    expect(markup).toContain("Sign in to Claude</button>");
+    expect(markup).toContain("Open Claude sign-in</button>");
     expect(markup).toMatch(/<summary[^>]*>Details<\/summary><p[^>]*>Not logged in · Please run \/login<\/p>/);
     expect(markup).not.toContain(">Retry<");
     const update = { name: "error: Claude Code 2.1.268 does not support this model", ok: false, setup: true, claudeUpdate: true };
