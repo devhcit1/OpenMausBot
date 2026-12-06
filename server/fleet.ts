@@ -273,21 +273,40 @@ export function fenceRules(workspaces: FleetWorkspace[], operator?: { user: stri
   return lines.join("\n");
 }
 
+/** Where a workspace with desktops keeps its /tmp and /var/tmp: outside its home, which every bot box binds. */
+export function workspaceTmpDir(layout: FleetLayout, slug: string): string {
+  return join(layout.homesDir, ".tmp", slug);
+}
+
 /**
  * The override a workspace with desktops runs under. Rootless Podman maps users with the setuid newuidmap, which
  * no-new-privileges would refuse, and keeps its state in /run/user/UID, which ProtectHome hides and
  * ProtectSystem=strict makes read-only. `full` leaves /run as the host's: a ReadWritePaths bind of /run/user would
  * freeze it at service start, hiding the user's runtime folder when systemd mounts it later (systemd 255). Bots keep
  * no-new-privileges all the same: bubblewrap sets it in every box.
+ *
+ * Rootless Podman's pause process (podman 5) keeps the mount namespace of the service that first ran it and outlives
+ * a restart, while PrivateTmp deletes its folder at every stop: pasta then cannot mount over that /tmp (Ubuntu 24.04's
+ * AppArmor: "Failed name lookup - deleted entry"), so no image builds and no desktop starts. The workspace's /tmp is a
+ * folder that stays, emptied at each start.
  */
-export const DESKTOPS_DROP_IN = [
-  "[Service]",
-  "NoNewPrivileges=no",
-  "ProtectHome=no",
-  "ProtectSystem=full",
-  "InaccessiblePaths=-/home -/root",
-  "",
-].join("\n");
+export function desktopsDropIn(layout: FleetLayout, slug: string): string {
+  const user = fleetUser(slug);
+  const tmp = workspaceTmpDir(layout, slug);
+  return [
+    "[Service]",
+    "NoNewPrivileges=no",
+    "ProtectHome=no",
+    "ProtectSystem=full",
+    "InaccessiblePaths=-/home -/root",
+    "PrivateTmp=no",
+    `ExecStartPre=+/usr/bin/install -d -m 0711 -o root -g root ${join(layout.homesDir, ".tmp")}`,
+    `ExecStartPre=+/usr/bin/install -d -m 0700 -o ${user} -g ${user} ${tmp} ${tmp}/tmp ${tmp}/var-tmp`,
+    `ExecStartPre=+/usr/bin/find ${tmp}/tmp ${tmp}/var-tmp -mindepth 1 -delete`,
+    `BindPaths=${tmp}/tmp:/tmp ${tmp}/var-tmp:/var/tmp`,
+    "",
+  ].join("\n");
+}
 
 export function desktopsDropInPath(layout: FleetLayout, slug: string): string {
   return join(layout.unitFile.replace(/openmausbot@\.service$/, ""), `openmausbot@${slug}.service.d`, "desktops.conf");
@@ -546,7 +565,7 @@ export function createPlan(input: {
     ...(input.memoryMax ? [{ kind: "write" as const, path: join(dropIns, "limits.conf"), content: `[Service]\nMemoryMax=${input.memoryMax}\n`, mode: 0o644 }] : []),
     ...(input.desktops
       ? [
-          { kind: "write" as const, path: desktopsDropInPath(layout, workspace.slug), content: DESKTOPS_DROP_IN, mode: 0o644 },
+          { kind: "write" as const, path: desktopsDropInPath(layout, workspace.slug), content: desktopsDropIn(layout, workspace.slug), mode: 0o644 },
           { kind: "after-user-manager" as const, user, path: userManagerDropInPath(layout, workspace.slug) },
           { kind: "run" as const, argv: ["loginctl", "enable-linger", user], why: "keep the workspace's user manager, which runs its desktops, up at boot" },
         ]
@@ -647,6 +666,7 @@ export function deletePlan(input: { registry: FleetRegistry; slug: string; keepD
         ? [{ kind: "note" as const, text: "keeping the disabled workspace's account, home and name reserved; operator recovery is required before reuse" }]
         : [
             { kind: "quiesce" as const, user: fleetUser(workspace.slug), why: "wait for the account's last process to end" },
+            { kind: "run" as const, argv: ["rm", "-rf", workspaceTmpDir(layout, workspace.slug)], why: "remove its /tmp, kept outside its home" },
             { kind: "run" as const, argv: ["userdel", "--remove", fleetUser(workspace.slug)], why: "remove the account and everything it owned" },
           ]),
       { kind: "write", path: layout.registryFile, content: `${JSON.stringify(registry, null, 2)}\n`, mode: 0o600 },

@@ -6,7 +6,7 @@ import {
   caddySite,
   createPlan,
   deletePlan,
-  DESKTOPS_DROP_IN,
+  desktopsDropIn,
   describeSteps,
   emptyRegistry,
   fenceRules,
@@ -240,6 +240,18 @@ describe("plans", () => {
     ]);
   });
 
+  it("gives a workspace with desktops a /tmp that outlives a restart, outside its home, and removes it with the workspace", () => {
+    const dropIn = desktopsDropIn(layout, "acme");
+    expect(dropIn).toContain("PrivateTmp=no");
+    expect(dropIn).toContain("BindPaths=/var/lib/openmausbot/.tmp/acme/tmp:/tmp /var/lib/openmausbot/.tmp/acme/var-tmp:/var/tmp");
+    expect(dropIn).toContain("ExecStartPre=+/usr/bin/install -d -m 0700 -o omb-acme -g omb-acme /var/lib/openmausbot/.tmp/acme /var/lib/openmausbot/.tmp/acme/tmp /var/lib/openmausbot/.tmp/acme/var-tmp");
+    expect(dropIn).toContain("ExecStartPre=+/usr/bin/find /var/lib/openmausbot/.tmp/acme/tmp /var/lib/openmausbot/.tmp/acme/var-tmp -mindepth 1 -delete");
+    expect(dropIn).not.toContain("/var/lib/openmausbot/acme/");
+    const created = createPlan({ registry: emptyRegistry("ai.example.test"), slug: "acme", seed: { admins: ["a@b.test"], members: [] }, desktops: true, now, layout });
+    expect(argvOf(deletePlan({ registry: created.registry, slug: "acme", keepData: false, layout }).steps)).toContain("rm -rf /var/lib/openmausbot/.tmp/acme");
+    expect(argvOf(deletePlan({ registry: created.registry, slug: "acme", keepData: true, layout }).steps).join("\n")).not.toContain("/.tmp/");
+  });
+
   it("gives a workspace with desktops its user ranges, lingering and the override, and stops them with it", () => {
     const unitDir = "/etc/systemd/system/openmausbot@acme.service.d";
     const plain = createPlan({ registry: emptyRegistry("ai.example.test"), slug: "acme", seed: { admins: ["a@b.test"], members: [] }, now, layout });
@@ -253,9 +265,12 @@ describe("plans", () => {
     expect(created.workspace.desktops).toBe(true);
     expect(configOf(created.steps).localVm).toEqual({ mode: "per-bot" });
     expect(argvOf(created.steps)[0]).toBe("useradd --system --add-subids-for-system --create-home --home-dir /var/lib/openmausbot/acme --shell /usr/sbin/nologin --user-group omb-acme");
-    expect(created.steps.find((step) => step.kind === "write" && step.path === `${unitDir}/desktops.conf`)).toMatchObject({ content: DESKTOPS_DROP_IN });
-    for (const line of ["NoNewPrivileges=no", "ProtectHome=no", "ProtectSystem=full", "InaccessiblePaths=-/home -/root"]) expect(DESKTOPS_DROP_IN).toContain(line);
-    expect(DESKTOPS_DROP_IN).not.toContain("ReadWritePaths");
+    const dropIn = created.steps.find((step) => step.kind === "write" && step.path === `${unitDir}/desktops.conf`);
+    expect(dropIn).toBeDefined();
+    const content = dropIn && dropIn.kind === "write" ? dropIn.content : "";
+    for (const line of ["NoNewPrivileges=no", "ProtectHome=no", "ProtectSystem=full", "InaccessiblePaths=-/home -/root"]) expect(content).toContain(line);
+    expect(content).not.toContain("ReadWritePaths");
+    expect(content).toBe(desktopsDropIn(layout, "acme"));
     const order = argvOf(created.steps);
     expect(order.indexOf("loginctl enable-linger omb-acme")).toBeLessThan(order.indexOf("systemctl enable --now openmausbot@acme.service"));
 

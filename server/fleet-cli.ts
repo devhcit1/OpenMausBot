@@ -11,7 +11,7 @@ import {
   assertUnixUser,
   caddySite,
   createPlan,
-  DESKTOPS_DROP_IN,
+  desktopsDropIn,
   desktopsDropInPath,
   userManagerDropIn,
   userManagerDropInPath,
@@ -359,7 +359,7 @@ export function planFleetAction(input: FleetInput, deps: FleetDeps): FleetStep[]
         const live = Object.values(registry.workspaces).filter((workspace) => workspace.status === "running" || workspace.status === "suspended");
         const sites: FleetStep[] = live.map((workspace) => ({ kind: "write", path: posix.join(layout.caddyDir, `${workspace.slug}.caddy`), content: caddySite(workspace, registry.edge), mode: 0o644 }));
         const desktopUnits: FleetStep[] = live.filter((workspace) => workspace.desktops).flatMap((workspace): FleetStep[] => [
-          { kind: "write", path: desktopsDropInPath(layout, workspace.slug), content: DESKTOPS_DROP_IN, mode: 0o644 },
+          { kind: "write", path: desktopsDropInPath(layout, workspace.slug), content: desktopsDropIn(layout, workspace.slug), mode: 0o644 },
           { kind: "after-user-manager", user: fleetUser(workspace.slug), path: userManagerDropInPath(layout, workspace.slug) },
         ]);
         return plan.steps.flatMap((step): FleetStep[] => {
