@@ -288,11 +288,12 @@ export function workspaceTmpDir(layout: FleetLayout, slug: string): string {
  * Rootless Podman's pause process (podman 5) keeps the mount namespace of the service that first ran it and outlives
  * a restart, while PrivateTmp deletes its folder at every stop: pasta then cannot mount over that /tmp (Ubuntu 24.04's
  * AppArmor: "Failed name lookup - deleted entry"), so no image builds and no desktop starts. The workspace's /tmp is a
- * folder that stays, emptied at each start.
+ * folder that stays, emptied at each start. systemd binds BindPaths= before any ExecStartPre=, even a "+" one, so the
+ * folders come from StateDirectory=, which it creates first (systemd 255).
  */
 export function desktopsDropIn(layout: FleetLayout, slug: string): string {
-  const user = fleetUser(slug);
   const tmp = workspaceTmpDir(layout, slug);
+  const state = tmp.slice(tmp.indexOf("/var/lib/") + "/var/lib/".length);
   return [
     "[Service]",
     "NoNewPrivileges=no",
@@ -300,10 +301,10 @@ export function desktopsDropIn(layout: FleetLayout, slug: string): string {
     "ProtectSystem=full",
     "InaccessiblePaths=-/home -/root",
     "PrivateTmp=no",
-    `ExecStartPre=+/usr/bin/install -d -m 0711 -o root -g root ${join(layout.homesDir, ".tmp")}`,
-    `ExecStartPre=+/usr/bin/install -d -m 0700 -o ${user} -g ${user} ${tmp} ${tmp}/tmp ${tmp}/var-tmp`,
-    `ExecStartPre=+/usr/bin/find ${tmp}/tmp ${tmp}/var-tmp -mindepth 1 -delete`,
+    `StateDirectory=${state}/tmp ${state}/var-tmp`,
+    "StateDirectoryMode=0700",
     `BindPaths=${tmp}/tmp:/tmp ${tmp}/var-tmp:/var/tmp`,
+    "ExecStartPre=-/usr/bin/find /tmp /var/tmp -mindepth 1 -delete",
     "",
   ].join("\n");
 }

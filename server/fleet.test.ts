@@ -244,8 +244,10 @@ describe("plans", () => {
     const dropIn = desktopsDropIn(layout, "acme");
     expect(dropIn).toContain("PrivateTmp=no");
     expect(dropIn).toContain("BindPaths=/var/lib/openmausbot/.tmp/acme/tmp:/tmp /var/lib/openmausbot/.tmp/acme/var-tmp:/var/tmp");
-    expect(dropIn).toContain("ExecStartPre=+/usr/bin/install -d -m 0700 -o omb-acme -g omb-acme /var/lib/openmausbot/.tmp/acme /var/lib/openmausbot/.tmp/acme/tmp /var/lib/openmausbot/.tmp/acme/var-tmp");
-    expect(dropIn).toContain("ExecStartPre=+/usr/bin/find /var/lib/openmausbot/.tmp/acme/tmp /var/lib/openmausbot/.tmp/acme/var-tmp -mindepth 1 -delete");
+    expect(dropIn).toContain("StateDirectory=openmausbot/.tmp/acme/tmp openmausbot/.tmp/acme/var-tmp");
+    expect(dropIn).toContain("StateDirectoryMode=0700");
+    expect(dropIn).toContain("ExecStartPre=-/usr/bin/find /tmp /var/tmp -mindepth 1 -delete");
+    expect(dropIn).not.toContain("ExecStartPre=+");
     expect(dropIn).not.toContain("/var/lib/openmausbot/acme/");
     const created = createPlan({ registry: emptyRegistry("ai.example.test"), slug: "acme", seed: { admins: ["a@b.test"], members: [] }, desktops: true, now, layout });
     expect(argvOf(deletePlan({ registry: created.registry, slug: "acme", keepData: false, layout }).steps)).toContain("rm -rf /var/lib/openmausbot/.tmp/acme");
