@@ -985,6 +985,12 @@ Private desktops, run by its own user through rootless Podman:
   service start and hide the runtime folder systemd mounts later. Bots keep
   no-new-privileges anyway, because bubblewrap sets it in every box.
   `fleet init --yes` rewrites the drop-in for every workspace with desktops.
+- the same drop-in gives the workspace a `/tmp` and `/var/tmp` that outlive a
+  restart, from `/var/lib/openmausbot/.tmp/NAME` (outside its home, so bots
+  never see it), emptied at each start. Rootless Podman's pause process keeps
+  the mount namespace of the service that first ran it; with `PrivateTmp`, a
+  restart deleted that `/tmp` and pasta could no longer start
+  (`Failed name lookup - deleted entry` from AppArmor).
 - a second drop-in, `user-manager.conf`, makes the workspace require
   `user@<uid>.service` and start after it. systemd mounts the user's runtime
   folder with private propagation, so a service that started first would
