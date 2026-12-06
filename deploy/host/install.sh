@@ -143,7 +143,7 @@ git -C "$CODE" log -1 --format='%h %s'
   NODE_OPTIONS=--max-old-space-size=6144 pnpm exec vite build >/dev/null
 )
 if [ ! -f "$CODE/dist-server/openmausbot.js" ] || [ ! -f "$CODE/dist/index.html" ]; then die "the build did not produce dist-server/ and dist/"; fi
-if [ -n "$FLEET_DOMAIN" ] && ! grep -q -- '--operator-port' "$CODE/dist-server/openmausbot.js"; then
+if [ -n "$FLEET_DOMAIN" ] && ! grep -rqs --include='*.js' -- '--operator-port' "$CODE/dist-server"; then
   die "branch $BRANCH has no customer workspaces behind a proxy: run again with --branch fleet-behind-proxy"
 fi
 # Security: the server runs this code as maus, and bots can write maus's home; nobody but root may change it.
