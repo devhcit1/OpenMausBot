@@ -76,6 +76,12 @@ describe("BoxRunner.wrap", () => {
     expect(runner.wrap({ ...request, net: "shared" }).env.NODE_USE_ENV_PROXY).toBeUndefined();
   });
 
+  it("enables Node's environment proxy for Grok Build, whose SDK reaches Cursor with fetch", () => {
+    const runner = new BoxRunner({ bwrap: "/usr/bin/bwrap", bridge, setup, denyEnv: new Set() });
+    expect(runner.wrap({ command: "/usr/bin/node", args: ["bridge.js"], engine: "grokBuild", env: {} }).env.NODE_USE_ENV_PROXY).toBe("1");
+    expect(runner.wrap({ command: "/usr/bin/node", args: [], engine: "claudeAgent", env: {} }).env.NODE_USE_ENV_PROXY).toBeUndefined();
+  });
+
   it("a shared-network box gets no proxy and no bridge", () => {
     const runner = new BoxRunner({ bwrap: "/usr/bin/bwrap", bridge, setup, denyEnv: new Set() });
     const wrapped = runner.wrap({ command: "/opt/chrome", args: ["--headless"], env: { PATH: "/usr/bin" }, net: "shared" });

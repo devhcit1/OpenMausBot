@@ -35,6 +35,8 @@ export const BOX_EGRESS_PORT = 3128;
 /** What the box sets on an isolated network: the egress proxy, and the local hosts that skip it. */
 export const BOX_PROXY_ENV = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"] as const, BOX_NO_PROXY_ENV = ["NO_PROXY", "no_proxy"] as const;
 /** The loopback port inside a box that reaches the credential broker. */
+/** Node engines whose fetch reaches the internet only through the box proxy, which Node ignores without NODE_USE_ENV_PROXY. */
+const ENV_PROXY_ENGINES: ReadonlySet<string> = new Set(["commandCodeAgent", "grokBuild"]);
 export const BOX_BROKER_PORT = 18080;
 /** The descriptor the box reads its seccomp filter from: the first after stdio. */
 export const BOX_SECCOMP_FD = 3;
@@ -181,7 +183,7 @@ export class BoxRunner {
     if (plan.net === "isolated") {
       const proxy = `http://127.0.0.1:${this.options.egressPort ?? BOX_EGRESS_PORT}`;
       for (const name of BOX_PROXY_ENV) env[name] = proxy;
-      if (request.engine === "commandCodeAgent") env.NODE_USE_ENV_PROXY = "1";
+      if (request.engine && ENV_PROXY_ENGINES.has(request.engine)) env.NODE_USE_ENV_PROXY = "1";
       // Node's env proxy matches an IPv6 host only bracketed; curl and the engines take the plain forms.
       for (const name of BOX_NO_PROXY_ENV) env[name] = "127.0.0.1,localhost,::1,[::1]";
     }
