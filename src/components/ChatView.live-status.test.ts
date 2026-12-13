@@ -32,7 +32,7 @@ vi.mock("./SidebarPopoverMenu", async (importOriginal) => ({
   ...await importOriginal<typeof import("./SidebarPopoverMenu")>(),
   SidebarPopoverMenu: (props: { renderTrigger: (state: { open: boolean }) => unknown }) => props.renderTrigger({ open: false }),
 }));
-vi.mock("@/lib/cloud-guest", () => ({ useCanWriteIn: () => null, useReactor: () => "user" }));
+vi.mock("@/lib/cloud-guest", () => ({ useCanWriteIn: () => null, useReactor: () => "user", useSpeakerViewer: () => null }));
 vi.mock("./CitationUI", async (importOriginal) => ({
   ...await importOriginal<typeof import("./CitationUI")>(),
   CitationSelectionToolbar: () => createElement("span"),
@@ -88,6 +88,32 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("the working line's room at the end of the chat", () => {
+  const last = () => host.querySelector('[role="log"]')!.lastElementChild as HTMLElement;
+
+  it("is kept between turns, so the newest row rests where the line will push it and stays put when the turn ends", () => {
+    mode.advanced = false;
+    render(busyBot([ask, intro], false));
+    expect(last().hasAttribute("data-turn-tail"), "idle, the line's room is held").toBe(true);
+    expect([...last().classList], "the same room the line takes under the bot's bubble").toEqual(expect.arrayContaining(["h-9", "-mt-2"]));
+
+    engine({ type: "turn.started" });
+    render(busyBot([ask, intro]));
+    expect(last().classList).toContain("turn-presence");
+    expect(host.querySelector("[data-turn-tail]")).toBeNull();
+
+    render(busyBot([ask, intro], false));
+    act(() => void vi.advanceTimersByTime(600));
+    expect(last().hasAttribute("data-turn-tail"), "and handed back when the line goes").toBe(true);
+    expect([...last().classList]).toEqual(expect.arrayContaining(["h-9", "-mt-2"]));
+  });
+
+  it("is not held in an empty chat", () => {
+    render(busyBot([], false));
+    expect(host.querySelector("[data-turn-tail]")).toBeNull();
+  });
+});
+
 describe("Simple mode's working line", () => {
   it("is the bot's 28px avatar and one quiet friendly phrase, with the timer and size kept in its tooltip", () => {
     mode.advanced = false;
@@ -100,11 +126,11 @@ describe("Simple mode's working line", () => {
     expect([...row.classList]).toEqual(expect.arrayContaining(["h-9", "ps-2", "gap-2"]));
     expect(row.title).toMatch(/^Working · /);
     expect(mascot()!.querySelector("[data-turn-status]")!.classList).toContain("text-ink-tertiary");
-    expect(mascot()!.classList).not.toContain("-mt-3");
+    expect(mascot()!.classList).not.toContain("-mt-2");
 
     engine({ type: "item.completed", itemType: "assistant_text", text: intro.text! } as Partial<RuntimeEvent>);
     render(busyBot([ask, intro]));
-    expect(mascot()!.classList, "under the bot's own bubble it sits close, as one more part of the reply").toContain("-mt-3");
+    expect(mascot()!.classList, "under the bot's own bubble it sits close, as one more part of the reply").toContain("-mt-2");
     // The reply that just arrived pops in first; the line comes back once it has.
     act(() => void vi.advanceTimersByTime(600));
     engine({ type: "turn.progress", activity: "write", itemId: "toolu_write", file: "index.html", bytes: 14 * 1024 + 300 } as Partial<RuntimeEvent>);

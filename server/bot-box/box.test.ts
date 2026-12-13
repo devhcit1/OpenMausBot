@@ -67,19 +67,26 @@ describe("BoxRunner.wrap", () => {
     }
   });
 
-  it("enables Node's environment proxy for Command Code only on the isolated network", () => {
+  it("enables Node's environment proxy for the Node SDK engines on the isolated network", () => {
     const runner = new BoxRunner({ bwrap: "/usr/bin/bwrap", bridge, setup, denyEnv: new Set() });
-    const request = { command: "command-code", args: ["acp"], engine: "commandCodeAgent", env: {} };
-    expect(runner.wrap(request).env).toMatchObject({
-      NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: `http://127.0.0.1:${BOX_EGRESS_PORT}`,
-    });
-    expect(runner.wrap({ ...request, net: "shared" }).env.NODE_USE_ENV_PROXY).toBeUndefined();
+    for (const engine of ["commandCodeAgent", "grokBuild"]) {
+      const request = { command: engine, args: ["acp"], engine, env: {} };
+      expect(runner.wrap(request).env).toMatchObject({
+        NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: `http://127.0.0.1:${BOX_EGRESS_PORT}`,
+      });
+      expect(runner.wrap({ ...request, net: "shared" }).env.NODE_USE_ENV_PROXY).toBeUndefined();
+    }
   });
 
-  it("enables Node's environment proxy for Grok Build, whose SDK reaches Cursor with fetch", () => {
-    const runner = new BoxRunner({ bwrap: "/usr/bin/bwrap", bridge, setup, denyEnv: new Set() });
-    expect(runner.wrap({ command: "/usr/bin/node", args: ["bridge.js"], engine: "grokBuild", env: {} }).env.NODE_USE_ENV_PROXY).toBe("1");
-    expect(runner.wrap({ command: "/usr/bin/node", args: [], engine: "claudeAgent", env: {} }).env.NODE_USE_ENV_PROXY).toBeUndefined();
+  it("keeps each holder's lent paths: a desktop's socket and a memory layer never take each other back", () => {
+    const runner = new BoxRunner({ bwrap: "/usr/bin/bwrap", bridge, setup: { dataDir: "/data/.openmausbot", home: "/data", codeRoots: [], engineRoots: [], bridges: [] }, denyEnv: new Set() });
+    runner.lend("bot-a", "thread-1", ["/data/.openmausbot/workspaces/layer"]);
+    runner.lend("bot-a", "thread-1", ["/data/.openmausbot/box/desktop-1.sock"], "desktop");
+    expect(runner.lentTo("bot-a", "thread-1")).toEqual(["/data/.openmausbot/workspaces/layer", "/data/.openmausbot/box/desktop-1.sock"]);
+    runner.lend("bot-a", "thread-1", []);
+    expect(runner.lentTo("bot-a", "thread-1")).toEqual(["/data/.openmausbot/box/desktop-1.sock"]);
+    runner.lend("bot-a", "thread-1", [], "desktop");
+    expect(runner.lentTo("bot-a", "thread-1")).toEqual([]);
   });
 
   it("a shared-network box gets no proxy and no bridge", () => {
@@ -100,6 +107,25 @@ describe("BoxRunner.wrap", () => {
     const shared = runner.wrap({ command: "/opt/chrome", args: [], env: {}, net: "shared", relay });
     expect(shared.args).not.toContain(relay);
     expect(shared.args.slice(shared.args.indexOf("--") + 1)).toEqual(["/opt/chrome"]);
+  });
+
+  it("starts the Node bridge as Node when the server itself is Electron", () => {
+    const runner = new BoxRunner({ bwrap: "/usr/bin/bwrap", bridge: { ...bridge, socat: null }, setup, denyEnv: new Set() });
+    const socatRunner = new BoxRunner({ bwrap: "/usr/bin/bwrap", bridge, setup, denyEnv: new Set() });
+    const versions = process.versions as Record<string, string | undefined>;
+    const previous = versions.electron;
+    const setElectron = (value: string | undefined) => Object.defineProperty(process.versions, "electron", { value, configurable: true, writable: true, enumerable: true });
+    expect(runner.wrap({ command: "claude", args: [], env: {} }).env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+    setElectron("43.8.13");
+    try {
+      expect(runner.wrap({ command: "claude", args: [], env: {} }).env.ELECTRON_RUN_AS_NODE).toBe("1");
+      // socat bridges are a shell per bridge, and a shared network has no bridge at all: neither runs this process's runtime.
+      expect(socatRunner.wrap({ command: "claude", args: [], env: {} }).env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+      expect(runner.wrap({ command: "claude", args: [], env: {}, net: "shared" }).env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+    } finally {
+      setElectron(previous);
+    }
+    expect(runner.wrap({ command: "claude", args: [], env: {} }).env.ELECTRON_RUN_AS_NODE).toBeUndefined();
   });
 
   it("the env-all mutation hands over the whole environment (so the self-check can prove the allow-list)", () => {
@@ -494,17 +520,6 @@ describe("BoxRunner.lend", () => {
     expect(runner.wrap({ ...request, cwd: join(dataDir, "task-workspaces", "bot-a", "thread-2") }).plan.writable).not.toContain(layer);
     runner.lend("bot-a", "thread-1", []);
     expect(runner.wrap(request).plan.writable).not.toContain(layer);
-    expect(runner.lentTo("bot-a", "thread-1")).toEqual([]);
-  });
-
-  it("keeps each holder's lent paths: a desktop's socket and a memory layer never take each other back", () => {
-    const runner = new BoxRunner({ bwrap: "/usr/bin/bwrap", bridge, setup: { dataDir: "/data/.openmausbot", home: "/data", codeRoots: [], engineRoots: [], bridges: [] }, denyEnv: new Set() });
-    runner.lend("bot-a", "thread-1", ["/data/.openmausbot/workspaces/layer"]);
-    runner.lend("bot-a", "thread-1", ["/data/.openmausbot/box/desktop-1.sock"], "desktop");
-    expect(runner.lentTo("bot-a", "thread-1")).toEqual(["/data/.openmausbot/workspaces/layer", "/data/.openmausbot/box/desktop-1.sock"]);
-    runner.lend("bot-a", "thread-1", []);
-    expect(runner.lentTo("bot-a", "thread-1")).toEqual(["/data/.openmausbot/box/desktop-1.sock"]);
-    runner.lend("bot-a", "thread-1", [], "desktop");
     expect(runner.lentTo("bot-a", "thread-1")).toEqual([]);
   });
 });

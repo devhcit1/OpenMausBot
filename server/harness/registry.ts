@@ -17,6 +17,7 @@ import {
 import { noteProbeUnsettled } from "../cli-program.ts";
 import { withUnaskedStops } from "./unasked-stop.ts";
 import { withTurnScope } from "../crash-guard.ts";
+import { withEngineGate } from "../engine-gate.ts";
 import { withWslNotice } from "./wsl-launch.ts";
 import { modelManifest, startModelManifestRefresh } from "../model-manifest/manifest.ts";
 import { machinePressure } from "../machine-pressure.ts";
@@ -257,13 +258,13 @@ export class ProviderRegistry {
       // The RAW config: decodeConfig fills in the driver default, which would flag every instance as overridden.
       const rawCli = cliOfRaw(entry.config);
       if (rawCli) this.cliByInstance.set(instanceId, rawCli);
-      const live = withLocalContext(withUnaskedStops(withOwnSignIns(withEngineHomes(withBotMemoryCap(withEngineMemory(withTurnScope(await driver.create({
+      const live = withLocalContext(withUnaskedStops(withOwnSignIns(withEngineHomes(withBotMemoryCap(withEngineMemory(withEngineGate(withTurnScope(await driver.create({
         instanceId,
         displayName: entry.displayName ?? driver.metadata.displayName,
         environment: entry.environment ?? {},
         enabled: entry.enabled ?? true,
         config,
-      }))))), { entry, config })));
+      })))))), { entry, config })));
       this.shareSnapshot(live);
       this.watchTurns(instanceId, live);
       return { instanceId, live: decorate ? decorate(live) : live };
@@ -606,6 +607,7 @@ export class ProviderRegistry {
     let snapshot: ProviderSnapshot;
     let answered = true, inconclusive = false;
     const generation = this.snapshotGeneration, begun = ++this.readsBegun;
+    const pressedAtStart = this.pressed();
     try {
       snapshot = await instance.snapshot();
       inconclusive = snapshot.state === "unavailable" && snapshot.busy === true;
@@ -614,15 +616,16 @@ export class ProviderRegistry {
       inconclusive = e instanceof SnapshotDeadlineError || inconclusiveFailure(e);
       snapshot = { state: "unavailable", reason: e instanceof Error ? e.message : String(e), ...(inconclusive ? { busy: true as const } : {}) };
     }
+    const pressed = pressedAtStart || this.pressed();
     const before = this.lastSnapshots.get(instance.instanceId) ?? this.seeds.get(instance.instanceId);
     // Signed out, read on a pressed machine just after being signed in: checked once more (pressed or not) before it is
     // believed. Believed at once after a sign-in change (forgetSnapshots since this engine's last read), and the second time.
     const lastRead = this.readsOf.get(instance), signOutHeld = this.retries.get(instance.instanceId)?.signOut === true;
     const holdSignOut = !inconclusive && !signOutHeld && before?.authenticated === true && snapshot.state === "available" && snapshot.authenticated === false
-      && (lastRead === undefined || lastRead.generation === generation) && this.pressed();
+      && (lastRead === undefined || lastRead.generation === generation) && pressed;
     if (holdSignOut) inconclusive = true;
     // A check that keeps failing to finish on a calm machine is an answer: the engine hangs or is killed, it is not starved.
-    const calm = (this.retries.get(instance.instanceId)?.calm ?? 0) + (inconclusive && !holdSignOut && !this.pressed() ? 1 : 0);
+    const calm = inconclusive && !holdSignOut ? (pressed ? 0 : (this.retries.get(instance.instanceId)?.calm ?? 0) + 1) : 0;
     const believed = inconclusive && !holdSignOut && (calm >= CALM_FAILURES_BELIEVED || (calm > 0 && this.calmBroken.has(instance.instanceId)));
     if (!inconclusive) this.calmBroken.delete(instance.instanceId);
     if (believed) {
@@ -728,10 +731,15 @@ export class ProviderRegistry {
             emailMcp: inst.adapter.capabilities.emailMcp === true,
             browserMcp: inst.adapter.capabilities.browserMcp === true,
             images: inst.adapter.capabilities.images === true,
+            nativeImageInput: inst.adapter.capabilities.nativeImageInput === true,
             effortLevels: inst.adapter.capabilities.effortLevels,
             modelVariants: inst.adapter.capabilities.modelVariants === true,
             queueing: inst.adapter.capabilities.queueing === true,
-            localComputerMcp: inst.adapter.capabilities.localComputerMcp === true,
+            steerImages: inst.adapter.capabilities.steerImages === true,
+            localComputerMcp: inst.adapter.capabilities.localComputerMcp === true
+              || inst.adapter.capabilities.localComputerMcp === "full-access"
+              ? inst.adapter.capabilities.localComputerMcp
+              : false,
             approvalReview: inst.reviewPermission !== undefined,
             backgroundText: inst.generateText !== undefined || inst.generateMemoryText !== undefined,
           },

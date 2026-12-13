@@ -13,6 +13,7 @@ import {
   profileInitials,
   profileMenuItems,
   railFootBeside,
+  switchPlaceOffered,
   resetsIn,
   simpleUpdateTop,
   accountDot,
@@ -326,9 +327,9 @@ describe("profileMenuItems", () => {
     expect(items[0]).toMatchObject({ label: "Ada Lovelace", subtitle: "Pro · ada@example.com", large: true, chevron: true });
   });
 
-  it("puts Connect your phone right under Devices", () => {
+  it("shows one phone row: Connect your phone stands in for Devices, which stays in Settings", () => {
     expect(build({ connectPhone: { key: "connect-phone", label: "Connect your phone", onSelect: noop } }).map((item) => item.key))
-      .toEqual(["account", "phone-devices", "connect-phone", "settings", "plan", "support"]);
+      .toEqual(["account", "connect-phone", "settings", "plan", "support"]);
   });
 
   it("only offers what this window has: no Phone & devices for a paired client, no Plan & billing without a plan", () => {
@@ -399,6 +400,16 @@ describe("Announcements in the profile menu", () => {
     expect(beside(undefined)).toBe(false);
     expect(beside({ onAct: noop }, false), "no rail, or one the person hid").toBe(false);
     expect(beside({ onAct: noop }, true, true), "the phone's avatar").toBe(false);
+    vi.stubGlobal("window", { ogb: { rail: { onAct: noop } } });
+    try { expect(railFootBeside(true, false, true), "the places are tabs in the top bar, which have no foot").toBe(false); } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("keeps Switch place while the places are tabs in the top bar, so there is a second way to switch; not beside the rail at the window's edge", () => {
+    const add = { cloud: false, link: false, address: false };
+    expect(switchPlaceOffered({ places: [], add }), "no rail: the menu switches").toBe(true);
+    expect(switchPlaceOffered({ places: [], add, beside: true }), "the rail at the window's edge switches").toBe(false);
+    expect(switchPlaceOffered({ places: [], add, beside: true, tabs: true }), "tabs in the top bar").toBe(true);
+    expect(switchPlaceOffered({ places: [{ id: "local", name: "", color: null, kind: "computer", opens: true }], add }), "a rail drawn on the page").toBe(false);
   });
 
   it("gives the sidebar's Help button the same rows as the menu's Help, with the update row when it isn't raised", () => {
@@ -409,9 +420,9 @@ describe("Announcements in the profile menu", () => {
     expect(rows.filter((item) => item.separatorBefore).map((item) => item.key)).toEqual(["update"]);
   });
 
-  it("raises the avatar's dot red, and names it on the button, while an announcement is new", () => {
-    expect(accountDot({ automationsNeedYou: false, update: null, move: null, announcements: true })).toBe("danger");
-    expect(accountDot({ automationsNeedYou: false, update: "news", move: null, announcements: true })).toBe("danger");
+  it("raises the avatar's dot in the accent colour, and names it on the button, while an announcement is new", () => {
+    expect(accountDot({ automationsNeedYou: false, update: null, move: null, announcements: true })).toBe("accent");
+    expect(accountDot({ automationsNeedYou: false, update: "news", move: null, announcements: true })).toBe("accent");
     expect(accountDot({ automationsNeedYou: false, update: null, move: null, announcements: false })).toBeNull();
     expect(accountLabel("Ada", { automationsNeedYou: false, update: null, announcements: true })).toBe("Ada · New announcements");
     expect(accountLabel("Ada", { automationsNeedYou: false, update: null })).toBe("Ada");
@@ -478,15 +489,14 @@ describe("Simple mode's account menu", () => {
     expect(simpleUpdateTop(null)).toBeNull();
   });
 
-  it("has Team map only on a team, and Create a team in its place for someone with no team who may start one", () => {
+  it("has Team map everywhere, with Create a team beside it for someone with no team who may start one", () => {
     const start = vi.fn();
-    const solo = toolMenuItems({ activeView: "chat", automationsNeedYou: false, onAutomations: noop, onCreateTeam: start });
-    expect(solo.map((item) => item.key)).toEqual(["automations", "create-team"]);
-    expect(solo[1]).toMatchObject({ label: "Create a team" });
-    solo[1]!.onSelect();
+    const solo = toolMenuItems({ activeView: "chat", automationsNeedYou: false, onAutomations: noop, onTeamMap: noop, onCreateTeam: start });
+    expect(solo.map((item) => item.key)).toEqual(["automations", "team-map", "create-team"]);
+    expect(solo[2]).toMatchObject({ label: "Create a team" });
+    solo[2]!.onSelect();
     expect(start).toHaveBeenCalledOnce();
-    expect(toolMenuItems({ activeView: "chat", automationsNeedYou: false, onAutomations: noop }).map((item) => item.key), "where no team may be started here").toEqual(["automations"]);
-    expect(toolMenuItems({ activeView: "chat", automationsNeedYou: false, onAutomations: noop, onTeamMap: noop, onCreateTeam: start }).map((item) => item.key)).toEqual(["automations", "team-map"]);
+    expect(toolMenuItems({ activeView: "chat", automationsNeedYou: false, onAutomations: noop, onTeamMap: noop }).map((item) => item.key), "on a team, or where no team may be started here").toEqual(["automations", "team-map"]);
   });
 
   it("puts a team's Invite people right under its header, for whoever may invite", () => {

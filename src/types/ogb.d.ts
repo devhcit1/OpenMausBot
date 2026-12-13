@@ -143,8 +143,12 @@ const __APP_VERSION__: string;
   }
 
   interface Window {
+    /** The Point and ask input's own bridge (electron/point-preload.cjs). */
+    pointCard?: import("../../shared/point-and-ask").PointCardBridge;
     ogb?: {
       platform: NodeJS.Platform;
+      /** Point and ask's captures made while this app's own window is in front (absent on a remote page). */
+      pointCaptures?: import("../../shared/point-and-ask").PointCapturesBridge;
       softwareRendering?: boolean;
       /** This app's own version, and whether this page is this app's own: false on a server added in the Server menu,
        * whose page carries that server's version. Absent in desktop builds before it. */
@@ -162,6 +166,8 @@ const __APP_VERSION__: string;
         dismiss(key: string): Promise<{ suggest: import("../lib/two-places").TwoPlacesSuggestion | null }>;
         onChanged(callback: () => void): () => void;
       };
+      /** This computer's page: one bot moved to a server of the person's own (electron/place-move-main.mjs). */
+      placeMove?: import("../lib/place-move").PlaceMoveBridge;
       /** This computer's page and My Cloud's own page: the other one's bots in this sidebar (electron/places-together.mjs). */
       placesTogether?: import("../../electron/places-together.mjs").PlacesTogetherBridge;
       /** Settings on the person's own Cloud: the plan, read only. */
@@ -302,8 +308,9 @@ const __APP_VERSION__: string;
         /** Local targets answer {ok, error?} (error strings are an open set); remote ones answer nothing. */
         switch: (id: string) => Promise<{ ok: boolean; error?: string } | void>;
         /** A new bot in that saved place (a server saved by hand, or My Cloud): it opens, and its page makes the bot. Absent
-         * on an older app. */
-        newBotThere?: (id: string) => Promise<boolean>;
+         * on an older app. `{ place }`: a server of the one list, which this page makes the bot on itself and opens in
+         * place (src/lib/place-chat.ts makePlaceBot); nothing opened. */
+        newBotThere?: (id: string) => Promise<boolean | { place: string }>;
         addFromLink: (link: string, name?: string) => Promise<boolean | void>;
         /** Register a named local environment; an omitted dataDir lands beside the app's own. */
         create: (name: string, dataDir?: string) => Promise<{ ok: boolean; error?: string; state: unknown }>;
@@ -408,6 +415,8 @@ const __APP_VERSION__: string;
       speechFinish?(): Promise<void>;
       /** This computer's page only: Settings → General's talk shortcut. */
       talkShortcut?: import("../../electron/talk-shortcut.mjs").TalkShortcutBridge;
+      /** This computer's page on a Mac only: Settings' Point and ask switch. */
+      pointAndAsk?: import("../../shared/point-and-ask").PointAndAskBridge;
       /** A call holds the microphone, so the talk shortcut waits. */
       callActive?(active: boolean): Promise<void>;
       onSpeechTranscript(
@@ -569,9 +578,16 @@ const __APP_VERSION__: string;
        * addresses and targets itself. Absent in older desktop builds and on any other page. */
       updateAll?: {
         survey(fresh?: boolean): Promise<import("../../electron/update-all-run.mjs").UpdateAllSurvey>;
-        start(ids: string[], withApp: boolean): Promise<import("../../electron/update-all-run.mjs").UpdateAllView>;
+        /** `engines`: the saved servers' ids whose engines update first, and "here" for this computer's. */
+        start(ids: string[], withApp: boolean, engines?: string[]): Promise<import("../../electron/update-all-run.mjs").UpdateAllView>;
         retry(id: string): Promise<import("../../electron/update-all-run.mjs").UpdateAllView>;
         onState(cb: (view: import("../../electron/update-all-run.mjs").UpdateAllView) => void): () => void;
+      };
+      /** MausBot, the Chrome extension, signing in through this app, this computer's own page only: `connect(id, code)`
+       * allows waiting request `id` once `code` is the one MausBot shows (the server checks it; a few wrong ones deny it),
+       * with grants main gathers from the saved places. Absent in older desktop builds and on any other page. */
+      extensionLogin?: {
+        connect(id: string, code: string): Promise<{ ok: true } | { ok: false; reason: "gone" | "failed" | "wrong-code"; left?: number }>;
       };
       /** Add a server over ssh (electron/server-install.mjs), this computer's own page only: the Host names in the
        * person's ssh config, the install's progress, and the tunnels to servers set up this way, by saved-entry id.

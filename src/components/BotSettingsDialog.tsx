@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentProps } from "react";
-import { ChevronDown, Search, X } from "lucide-react";
+import { ChevronDown, ExternalLink, Search, X } from "lucide-react";
 
 import { type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
@@ -15,12 +15,14 @@ import { SoulSection } from "./bot-settings/SoulSection";
 import { SkillsSection } from "./bot-settings/SkillsSection";
 import { MemorySection } from "./bot-settings/MemorySection";
 import { RoutinesSection } from "./bot-settings/RoutinesSection";
-import { AccessSection } from "./bot-settings/AccessSection";
+import { AccessSection, type AccessPart } from "./bot-settings/AccessSection";
+import { isPlaceId, openPlacedBotThere, placedWords } from "@/lib/place-chat";
 import { ModelSection } from "./bot-settings/ModelSection";
 import { PermissionsSection } from "./bot-settings/PermissionsSection";
 import { VoiceSection } from "./bot-settings/VoiceSection";
 import { HistorySection } from "./bot-settings/HistorySection";
 import { UsageSection } from "./bot-settings/UsageSection";
+import { useShowsBotVault, VaultSettings } from "./VaultSettings";
 import { VisibilitySection } from "./bot-settings/VisibilitySection";
 import { t } from "@/lib/i18n";
 import { useAdvancedMode } from "@/lib/interface-mode";
@@ -28,11 +30,16 @@ import { BotPanel } from "./bot-panel/PanelShell";
 import { LivesOnLine } from "./LivesOn";
 import { LibraryTab } from "./bot-panel/LibraryTab";
 import { BOT_PANEL_ID, sidePanelCls, useSidePanelLeave } from "./bot-panel/side-panel";
+import { edgeShown, readEdgePull } from "@/lib/edge-pull";
 import { sidePanelSectionBodyCls } from "./bot-panel/rows";
 import { HistoryRollbackDialog, useBotHistory, useBotOverview } from "./bot-settings/useBotOverview";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { ShareBotButton, useTeamName } from "./bot-access/ShareBotButton";
 import { sameFields, useStoreDispatch, useStoreSelector } from "@/state/store-select";
+
+/** What a bot of another place shows of its access here: the rest (its phones, MCP servers, tools, browser sign-ins,
+ * team files, research plan and webhooks) is read from this computer's own lists, so it stays on the place's own page. */
+const PLACED_ACCESS: readonly AccessPart[] = ["folder", "apps", "always"];
 
 /** The avatar moves with every turn of the bot, so only this section follows its motion. */
 function MovingIdentitySection(props: Omit<ComponentProps<typeof IdentitySection>, "mascotMotion">) {
@@ -59,9 +66,14 @@ export function BotSettingsDialog({ bot, overlay = false }: {
   const slackUrl = useSlackManagementUrl(bot.id);
   const ownerOrAdmin = useOwnerOrAdmin();
   const teamName = useTeamName();
+  const showsVault = useShowsBotVault();
+  const placed = isPlaceId(bot.id);
   const sections = BOT_SECTIONS
     .filter((entry) => entry.id !== "slack" || slackUrl !== null)
-    .filter((entry) => entry.id !== "visibility" || (!window.ogb && ownerOrAdmin === true && !teamName));
+    .filter((entry) => entry.id !== "visibility" || (!window.ogb && ownerOrAdmin === true && !teamName))
+    .filter((entry) => entry.id !== "vault" || (showsVault && !placed))
+    // A bot of another place: its voices and call service are its place's settings for every bot, on its own page.
+    .filter((entry) => entry.id !== "voice" || !placed);
   // Connected apps load only once the person searches; their names find the Access section.
   const searchApps = useBotApps(bot, q !== "");
   const appNames = searchApps.apps.flatMap((app) => [app.label, app.slug]);
@@ -87,7 +99,8 @@ export function BotSettingsDialog({ bot, overlay = false }: {
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
-    dialog?.focus();
+    // Pulled in from the window's edge, or kept open there, it leaves the keyboard where the person is typing.
+    if (!edgeShown(readEdgePull(), "right")) dialog?.focus();
 
     const onKey = (event: KeyboardEvent) => {
       const nested = dialog?.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]');
@@ -154,7 +167,9 @@ export function BotSettingsDialog({ bot, overlay = false }: {
       case "routines":
         return <RoutinesSection bot={bot} routines={derived.botRoutines} runs={state.routineRuns} />;
       case "access":
-        return <AccessSection bot={bot} derived={derived} />;
+        return <AccessSection bot={bot} derived={derived} parts={placed ? PLACED_ACCESS : undefined} />;
+      case "vault":
+        return <VaultSettings key={bot.id} botId={bot.id} />;
       case "model":
         return <ModelSection bot={bot} />;
       case "permissions":
@@ -190,7 +205,7 @@ export function BotSettingsDialog({ bot, overlay = false }: {
         role="dialog"
         aria-labelledby="bot-settings-title"
         tabIndex={-1}
-        className={sidePanelCls(overlay, simpleView)}
+        className={sidePanelCls(overlay, simpleView ? "bot" : "advanced")}
       >
         {simpleView ? (
           <BotPanel
@@ -296,6 +311,13 @@ export function BotSettingsDialog({ bot, overlay = false }: {
               </div>
             );
           })}
+          {placed && (
+            <button type="button" data-placed-open-there="" onClick={() => { dispatch({ type: "toggleSettings", open: false }); openPlacedBotThere(bot.id); }}
+              className="flex w-full shrink-0 items-center gap-2.5 px-4 py-2.5 text-left text-[14px] text-ink-secondary hover:bg-control/40 hover:text-ink">
+              <ExternalLink size={15} className="shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">{placedWords(bot.id, "openThere")}</span>
+            </button>
+          )}
         </div>
         </>}
       </aside>

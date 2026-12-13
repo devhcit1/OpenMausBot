@@ -11,21 +11,27 @@
 // hand-off, its result and its stop go only to the place they belong to.
 //
 // Security: the link joins only servers the same person signs in to as owner (server/routes/bot-link.ts), and work that
-// crosses it counts as the person's own, as it does between two bots of one place. Work the Cloud hands a computer, and
-// any turn there that what the Cloud wrote started (a far room member's answer that names a bot), follows the person's
-// grant to their Clouds on that computer (server/bot-link/far-side.ts; turning this link on grants it, the OpenMausBot
-// icon takes it back). While "Let Clouds run commands on this computer" is off, such a turn runs in its thread's own
-// scratch folder with no shell, computer use, browser, phones, own MCP servers, Data tools or reads outside that folder;
-// connected apps and Email only read; it writes no memory, schedules nothing, changes no setting, answers nothing for the
-// person and leaves no words in another conversation; an engine that can't be held to that refuses it. Work a computer
-// hands its Cloud runs in the Cloud's box. Still open: what comes back (results, files, a far member's line in a room) is
-// read by the person's own turns at their level, and the grant is read when each turn starts. Turning the link off on
-// the computer ends all of it.
+// crosses it counts as the person's own, as it does between two bots of one place. What arriving work may do depends on
+// what the receiving place is and which place sent it (server/bot-link/far-side.ts): a computer confines work from every
+// other place unless that place has the person's commands grant there; a server or a Cloud runs its person's computer's
+// work at the bot's own level and confines another server's or Cloud's unless the person let that place run commands
+// there. A confined turn, and any turn that what a far room member wrote started, runs in its thread's own scratch
+// folder with no shell, computer use, browser, phones, own MCP servers, Data tools or reads outside that folder;
+// connected apps and Email only read; it writes no memory, schedules nothing, changes no setting, answers nothing for
+// the person and leaves no words in another conversation; an engine that can't be held to that refuses it.
+//
+// What is sent: work that came in from one place never goes on to another, where it would arrive as this place's own.
+// Only work whose lineage started with the person is sent (`lineage`, owner-lineage.ts), and briefs and results cross
+// with the secrets in them masked, which the words themselves then say. Still open: what comes back (results, files, a far member's line in a room) is read by the person's own
+// turns at their level, and a grant is read when each turn starts. Turning the link off on the computer ends all of it.
 import type { CoordinateBotsCall, Coordinator, CoordinatorHost, HandoffView, HostTurnResult } from "../coordinator.ts";
 import type { PassedFile } from "../host/handoff-files.ts";
 import { withTargetsHere, type CoordinateResult, type PeerDeliveryReceipt } from "../peer-delivery.ts";
 import type { Level } from "../runtime/types.ts";
+import { redactSecretsInText } from "../redact.ts";
 import { receiveFrames } from "./ack-batch.ts"; import { bothPlaces } from "./both-places.ts";
+import { FAR_ROOT_ID, farRoot, farRootPeer } from "./far-side.ts";
+import { LINK_NOT_PASSED_ON, type OwnerLineage } from "./owner-lineage.ts";
 import { armBackground, BACKGROUND_WAIT_MS, backgroundWaitNote, cloudUnreachableTooLong, neverSent } from "./away.ts";
 import { FILE_TRIES, createLinkFiles, isGone, metaOf, said } from "./link-files.ts";
 import { DAY_MS, createLinkPeers, movedAway, type LocalBot, type Remote } from "./link-peers.ts";
@@ -44,24 +50,31 @@ const TELL_AFTER_MS = 250;
 /** Under changes that do not stop, the other places still hear at least this often. */
 const TELL_WITHIN_MS = 1_500;
 const GONE = "The result is no longer kept.";
+/** Said in words that crossed with a secret masked, and to the bot that sent them. */
+const MASKED = "(Something here read as a secret, so it was masked before this crossed to the other place.)";
+const MASKED_TOLD = "Something in it read as a secret (a key, a token, a password), so it was masked before it was sent: the other place did not get it. If the work needs it, say so to the person.";
 
 export type { EndedLink, LinkState } from "./link-state.ts";
 export { SPOOL_KEEP_MS, SPOOL_MAX_BYTES, type FileTransfer } from "./link-files.ts";
 
 export interface BotLinkDeps {
   dataDir: string;
+  /** This place's identity: a record on disk that another place wrote, or that links this place to itself, is not used. */
+  environmentId?: string;
   /** What this place is: said to the places it links (which decide nothing by it), and how many may ask it. */
   kind?: PlaceKind;
   /** As much as one place's crossing files may wait at (link-files.ts SPOOL_MAX_BYTES). */
   spoolMaxBytes?: number;
+  /** The first wait before a file that could not cross is tried again (link-files.ts FILE_RETRY_MS; tests). */
+  fileRetryMs?: number;
   coordinator(): Coordinator;
   bots(): readonly LocalBot[];
   bot(id: string): LocalBot | null | undefined;
   /** Why this bot takes no work now (it moved away, it is paused), or null. */
   refusal?(bot: LocalBot): string | null;
   /** Why this bot cannot take work from the other place now, though it takes other work (its engine cannot be held to
-   * what such work may do here): asked only as a hand-off arrives, never part of what the other places are told. */
-  acceptRefusal?(bot: LocalBot): string | null;
+   * what work from `peer` may do here): asked only as a hand-off arrives, never part of what the other places are told. */
+  acceptRefusal?(bot: LocalBot, peer: string): string | null;
   model?(bot: LocalBot): string | undefined;
   level(bot: LocalBot): Level;
   /** Opens the thread another place's work runs in, and returns its id. */
@@ -115,6 +128,10 @@ export interface BotLinkDeps {
   tellWithinMs?: number;
   /** The person paused this bot, or the plan keeps it asleep: it takes no work now. */
   paused?(bot: LocalBot): boolean;
+  /** What is kept from crossing because someone but the person started it (owner-lineage.ts). Absent: nothing is. */
+  lineage?: Pick<OwnerLineage, "recorded">;
+  /** A place was linked, or linked again. */
+  linked?(peer: string): void;
 }
 
 export interface CoordinateContext {
@@ -126,6 +143,8 @@ export interface CoordinateContext {
   external: boolean;
   /** Why this conversation may not hand work on at all (it left its room, its task is gone), as for any hand-off. */
   problem?: string;
+  /** Security: why this conversation's work is not sent to another place (owner-lineage.ts `turn`), or null. */
+  notOwners?: string | null;
   handed(nodeId: string): void;
 }
 
@@ -137,12 +156,12 @@ export function createBotLink(deps: BotLinkDeps) {
   /** A computer's own word, from its dialer, that the Cloud was woken too often this hour for work a person waits on: until when. */
   const wakeLater = new Map<string, number>();
   const log = deps.log ?? (() => {});
-  const table = createLinkPeers({ dataDir: deps.dataDir, now, log, kick: () => deps.kick(), bots: () => deps.bots(), state: () => state });
+  const table = createLinkPeers({ dataDir: deps.dataDir, ...(deps.environmentId ? { environmentId: deps.environmentId } : {}), now, log, kick: () => deps.kick(), bots: () => deps.bots(), state: () => state });
   const { save, roleOf, targetOf, kindOf, peersAs, live, waking, linkOf, isOnline, placeName, setOnline, farName, remoteOf, resolve, candidates, sharedName, prune, readEnded, writeEnded } = table;
   let state: LinkState | null = table.load();
   /** How files cross to each place this one asks, by its key; "" is the first link's. */
   const transfers = new Map<string, FileTransfer>();
-  const spool = createLinkFiles({ dataDir: deps.dataDir, now, on: () => state !== null, dialer: (peer) => roleOf(peer) === "dialer", files: () => deps.files, ...(deps.spoolMaxBytes ? { maxBytes: deps.spoolMaxBytes } : {}),
+  const spool = createLinkFiles({ dataDir: deps.dataDir, now, on: () => state !== null, dialer: (peer) => roleOf(peer) === "dialer", files: () => deps.files, ...(deps.spoolMaxBytes ? { maxBytes: deps.spoolMaxBytes } : {}), ...(deps.fileRetryMs ? { retryMs: deps.fileRetryMs } : {}),
     // Security: a link of its own never falls back to the first link's transfer, which would send its files to another place.
     transfer: (peer) => transfers.get(peer) ?? (state?.peers[peer] && !state.peers[peer]!.link ? transfers.get("") ?? null : null) });
   const { retryLater, settled, carry, fetched, sweep, unspool } = spool;
@@ -210,6 +229,23 @@ export function createBotLink(deps: BotLinkDeps) {
     alive.unref?.();
   }
 
+  /** Words as they cross: secrets in them are masked first and the words say so; then they are cut to what a frame
+   * carries (a frame over its size is dropped whole by the place that reads it). */
+  const crossing = (text: string, max: number, says = true): string => {
+    const masked = redactSecretsInText(text);
+    return masked === text || !says ? masked.slice(0, max) : `${masked.slice(0, max - MASKED.length - 2)}\n\n${MASKED}`;
+  };
+  /** The place work running here under `rootId` came from, by this place's own records; undefined for its own work. */
+  const cameFrom = (rootId: string): string | undefined => (farRoot(rootId) ? state?.work[handoffOfRoot(rootId)]?.peer ?? farRootPeer(rootId) ?? "" : undefined);
+  /** Security: work that came in from one place goes on only to that place. Sent to another it would arrive as this
+   * place's own work, at whatever that place lets this one do. Why not, or null. */
+  const staysHere = (rootId: string, to: string): string | null => {
+    // With one link there is no other place: what came over it only ever goes back over it.
+    if (Object.keys(state?.peers ?? {}).length < 2) return null;
+    const from = cameFrom(rootId);
+    return from !== undefined && from !== to ? LINK_NOT_PASSED_ON : null;
+  };
+
   /** The requester's side of one hand-off: sent now and again at every new session until its result is here. */
   function runRemote(node: HandoffView, signal: AbortSignal): Promise<HostTurnResult> {
     const coordinator = deps.coordinator();
@@ -219,18 +255,22 @@ export function createBotLink(deps: BotLinkDeps) {
     const sender = parent ? deps.bot(parent.botId) : undefined;
     const record = coordinator.status(node.id)?.assignment;
     const origin = record?.origin;
+    // Security: every hand-off leaves through here, whoever queued it (a bot's call, a room's turn), so this is where
+    // work that is not the person's own, or that came in from a third place, is kept from going.
+    const stays = staysHere(node.rootId, address.peer) ?? deps.lineage?.recorded(origin?.source, coordinator.node(node.rootId)?.threadId) ?? null;
+    if (stays) { resulted.add(node.id); return Promise.resolve({ ok: false, text: stays }); }
     const frame: HandoffFrame = {
       t: "handoff", id: node.id, to: address.botId,
       from: { botId: parent?.botId ?? "unknown", name: (sender?.name ?? "Teammate").slice(0, 120), threadId: parent?.threadId ?? node.threadId },
-      thread: node.threadId, text: node.text.slice(0, BRIEF_MAX), mode: node.mode,
-      origin: { kind: origin?.kind ?? "outside", ...(origin?.kind === "person" && origin.quote ? { quote: origin.quote.slice(0, 2_000) } : {}) },
+      thread: node.threadId, text: crossing(node.text, BRIEF_MAX), mode: node.mode,
+      origin: { kind: origin?.kind ?? "outside", ...(origin?.kind === "person" && origin.quote ? { quote: crossing(origin.quote, 2_000, false) } : {}) },
       ...(parent && deps.personName(parent.threadId) ? { person: deps.personName(parent.threadId)!.slice(0, 120) } : {}),
-      ...(record?.doneWhen ? { doneWhen: record.doneWhen.slice(0, 2_000) } : {}),
+      ...(record?.doneWhen ? { doneWhen: crossing(record.doneWhen, 2_000) } : {}),
     };
     const room = deps.rooms?.brief(node);
     if (room) {
       frame.from = { botId: room.from.botId.slice(0, 200), name: room.from.name.trim().slice(0, 120) || "Room", threadId: frame.from.threadId };
-      frame.text = room.text.slice(0, BRIEF_MAX);
+      frame.text = crossing(room.text, BRIEF_MAX);
       if (room.person) frame.person = room.person.slice(0, 120); else delete frame.person;
     }
     const files = deps.files?.carried(node.id, "sent") ?? [];
@@ -274,7 +314,7 @@ export function createBotLink(deps: BotLinkDeps) {
   function resultFrame(id: string, work: Work): ResultFrame | null {
     if (!work.done) return null;
     const text = work.done.text ?? (work.child ? deps.coordinator().status(work.child)?.assignment.result : undefined) ?? (work.done.ok ? GONE : "");
-    return { t: "result", id, ok: work.done.ok, text: text.slice(0, 200_000), ...(work.done.outcome ? { outcome: work.done.outcome } : {}) };
+    return { t: "result", id, ok: work.done.ok, text: crossing(text, 200_000), ...(work.done.outcome ? { outcome: work.done.outcome } : {}) };
   }
   /** The files a finished assignment here returns to its requester. */
   const returned = (work: Work): readonly PassedFile[] => (work.done?.ok && work.child && work.ackedAt === undefined ? deps.files?.carried(work.child, "returned") ?? [] : []);
@@ -309,6 +349,8 @@ export function createBotLink(deps: BotLinkDeps) {
   /** The working side of one hand-off. A second arrival of the same id starts nothing: it is answered from the record. */
   function accept(peer: string, frame: HandoffFrame): void {
     if (!state) return;
+    // Security: an id that reads as one of this place's own roots for far work would be taken for another place's.
+    if (FAR_ROOT_ID.test(frame.id)) { log("bot link: a hand-off whose id is not one a place gives its work was dropped"); return; }
     const known = state.work[frame.id];
     if (known) { if (known.peer === peer && known.done) dispatchResult(frame.id); return; }
     if (!frame.files?.length || !deps.files) { start(peer, frame, []); return; }
@@ -332,7 +374,7 @@ export function createBotLink(deps: BotLinkDeps) {
     const refuse = (text: string) => { state!.work[frame.id] = work; recordResult(frame.id, { ok: false, text, outcome: "refused" }); };
     const bot = deps.bot(frame.to);
     if (!bot || bot.hidden) return refuse("That bot is no longer here.");
-    const refusal = deps.refusal?.(bot) ?? deps.acceptRefusal?.(bot);
+    const refusal = deps.refusal?.(bot) ?? deps.acceptRefusal?.(bot, peer);
     if (refusal) return refuse(refusal);
     const coordinator = deps.coordinator();
     try {
@@ -468,7 +510,7 @@ export function createBotLink(deps: BotLinkDeps) {
     const target = targetOf(peer);
     if (!told && target) rememberEnded([target]);
     if (stopped) stopWorkFor(peer, stopped);
-    if (!known.link && state.role === "dialer") { delete state.origin; delete state.token; delete state.account; delete state.sleeps; }
+    if (!known.link && state.role === "dialer") { delete state.origin; delete state.token; delete state.account; delete state.sleeps; delete state.dialed; }
     delete state.peers[peer];
     live.delete(peer);
     waking.delete(peer);
@@ -534,14 +576,18 @@ export function createBotLink(deps: BotLinkDeps) {
     const targets = [...new Map([...away.values()].map((remote) => [linkedId(remote.peer, remote.bot.id), remote])).values()];
     const mode = call.consult ? "consult" as const : call.reply === "none" ? "notify" as const : "work" as const;
     const coordinator = deps.coordinator();
+    const rootId = (context.parentId ? coordinator.node(context.parentId)?.rootId : undefined) ?? context.generation;
     for (const remote of targets) {
       const place = placeName(remote.peer), linked = linkedId(remote.peer, remote.bot.id);
-      const unsupported = unsupportedHere(call, context, place);
+      const unsupported = unsupportedHere(call, context, place) ?? context.notOwners ?? staysHere(rootId, remote.peer);
       if (unsupported) { refused.push(unsupported); receipts.push(receipt(remote, "failed", unsupported)); continue; }
       const threadId = `${linked}:${call.thread === "new" ? `${context.generation}:${receipts.length}` : context.address.threadId}`;
       try {
-        const { node, duplicate } = coordinator.enqueue(context.address, context.generation, context.parentId, { botId: linked, threadId }, call.message, {
-          mode, reply: call.reply === "none" ? "none" : "resume", thread: call.thread === "new" ? "new" : "standing", rework: call.rework, ...(call.doneWhen ? { doneWhen: call.doneWhen } : {}) });
+        // Masked here, before the runtime cuts the brief to its own size: a secret cut in half is no longer known as one.
+        const brief = redactSecretsInText(call.message), doneWhen = call.doneWhen ? redactSecretsInText(call.doneWhen) : call.doneWhen;
+        const masked = brief !== call.message || doneWhen !== call.doneWhen ? ` ${MASKED_TOLD}` : "";
+        const { node, duplicate } = coordinator.enqueue(context.address, context.generation, context.parentId, { botId: linked, threadId }, brief, {
+          mode, reply: call.reply === "none" ? "none" : "resume", thread: call.thread === "new" ? "new" : "standing", rework: call.rework, ...(doneWhen ? { doneWhen } : {}) });
         const returns = mode === "notify" ? "nothing comes back from it" : "its result will resume you";
         if (!duplicate && call.files?.length) deps.files?.crossed(node.id, "sent", { botId: context.sender.id, name: context.sender.name }, call.files);
         const files = call.files?.length && !deps.files ? " Its files were not sent: files do not cross to the other place here, so put what it needs in the message." : "";
@@ -555,7 +601,7 @@ export function createBotLink(deps: BotLinkDeps) {
         const told = !online && waking.has(remote.peer) ? `Finish your turn and tell the person ${place} is waking up for it.` : `Finish your turn and tell the person it waits for ${place}.`;
         receipts.push(receipt(remote, duplicate && node.status !== "queued" ? "injected" : "queued",
           duplicate ? `already sent to ${remote.bot.name} on ${place}: it is ${node.status === "queued" ? "queued" : "under way"} and ${returns}`
-            : online ? `sent to ${remote.bot.name} on ${place}; ${returns}.${files}` : `${offlineNote(remote.peer, person)}; ${returns} then. ${told}${files}`,
+            : online ? `sent to ${remote.bot.name} on ${place}; ${returns}.${files}${masked}` : `${offlineNote(remote.peer, person)}; ${returns} then. ${told}${files}${masked}`,
           { requestId: node.id }));
         if (!duplicate) {
           context.handed(node.id);
@@ -675,6 +721,12 @@ export function createBotLink(deps: BotLinkDeps) {
     role: () => (peersAs("dialer").length ? "dialer" as const : peersAs("acceptor").length ? "acceptor" as const : null),
     /** Which side this place is of its link with one place. */
     roleOf,
+    /** What a linked place is, as this place recorded it when the link was made. Security: undefined for a place that is
+     * not linked now, so nothing is ever decided for it by a default. */
+    kindOfLinked: (peer: string): PlaceKind | undefined => (state?.peers[peer] ? kindOf(peer) : undefined),
+    /** The place a hand-off taken here came from, by the hand-off's id. Security: from this place's own record, written
+     * for the session that carried it. */
+    sourceOf: (handoffId: string): string | undefined => state?.work[handoffId]?.peer,
     /** The first link's other end, where this place asks. */
     cloudPeer,
     /** For the transport: where to ask the first link's place, and as whom. */
@@ -682,7 +734,9 @@ export function createBotLink(deps: BotLinkDeps) {
     /** For the transport: where to ask one place, and as whom. */
     targetOf,
     /** Every place this one asks: its key, and whether the sleep of a Cloud applies to it. */
-    dials: () => peersAs("dialer").map((peer) => ({ peer, cloud: kindOf(peer) === "cloud" })),
+    dials: () => peersAs("dialer").map((peer) => ({ peer, cloud: kindOf(peer) === "cloud", tunnel: state?.peers[peer]?.link?.via === "tunnel", dialed: (state?.peers[peer]?.link ?? (peer === cloudPeer() ? state : undefined))?.dialed === true })),
+    /** The identity a linked place was linked as. */
+    identityOf: (peer: string): string | null => state?.peers[peer]?.place.id ?? null,
     /** The place whose link this session is, where it asks this place. */
     peerOfSession: (sessionId: string) => peersAs("acceptor").find((peer) => state?.peers[peer]?.sessionId === sessionId) ?? null,
     /** `role`, `origin`, `account`, `peer` and `peers` are the first link's, as a version that knows one link reads them;
@@ -704,7 +758,7 @@ export function createBotLink(deps: BotLinkDeps) {
     /** This place asks another from now on: it keeps that place's address, its sign-in there and the account that was for.
      * A Cloud is the first link where this place has none or asks in it already; every other place is a link of its own.
      * The same place at the same address keeps its bots and work. Answers why not, or null. */
-    turnOn(input: { self: Place; origin: string; token: string; account?: string; peer: Place; kind?: PlaceKind; via?: "tunnel" }): string | null {
+    turnOn(input: { self: Place; origin: string; token: string; account?: string; peer: Place; kind?: PlaceKind; via?: "tunnel"; dialed?: boolean }): string | null {
       const key = peerKey(input.peer.id), kind = input.kind ?? "cloud", before = state?.peers[key];
       if (roleOf(key) === "acceptor") return `${placeName(key)} is linked to this place already, from its side.`;
       const firstLink = () => kind === "cloud" && (!state || state.role === "dialer");
@@ -715,13 +769,14 @@ export function createBotLink(deps: BotLinkDeps) {
       state ??= { v: 2, role: "dialer", self: input.self, peers: {}, threads: {}, work: {} };
       state.self = input.self;
       const sleeps = (same?.link ?? (same ? state : undefined))?.sleeps === true, known = { place: input.peer, bots: same?.bots ?? [], seenAt: now() };
-      const asks = { origin: input.origin, token: input.token, ...(input.account ? { account: input.account } : {}), ...(sleeps ? { sleeps } : {}) };
+      const asks = { origin: input.origin, token: input.token, ...(input.account ? { account: input.account } : {}), ...(sleeps ? { sleeps } : {}), ...(input.dialed ? { dialed: true as const } : {}) };
       if (firstLink()) {
-        delete state.account; delete state.sleeps;
+        delete state.account; delete state.sleeps; delete state.dialed;
         Object.assign(state, asks);
         state.peers[key] = known;
       } else state.peers[key] = { ...known, kind, link: { role: "dialer", ...asks, ...(input.via ? { via: input.via } : {}) } };
       save();
+      if (!same) deps.linked?.(key);
       deps.kick();
       deps.directoryChanged?.();
       return null;
@@ -739,6 +794,7 @@ export function createBotLink(deps: BotLinkDeps) {
       state.peers[key] = { place: input.computer, bots: known?.place.id === input.computer.id ? known.bots : [], sessionId: input.sessionId, seenAt: now(),
         ...(own || (input.kind && input.kind !== "computer") ? { kind: input.kind ?? "computer" } : {}), ...(own ? { link: { role: "acceptor" as const } } : {}) };
       save();
+      deps.linked?.(key);
       deps.kick();
       deps.directoryChanged?.();
       return { peer: key, ...(known?.sessionId ? { replaced: known.sessionId } : {}) };
@@ -785,8 +841,9 @@ export function createBotLink(deps: BotLinkDeps) {
      * was made for is told again, in full; so is one that reads a place strictly after all, which dropped that hello. */
     setLevel(peer: string, level: number): void {
       if (!state?.peers[peer]) return;
-      const one = linkOf(peer);
+      const one = linkOf(peer), known = state.peers[peer]!;
       one.level = level;
+      if (known.level !== level) { known.level = level; save(); }
       if (one.told !== undefined && (level > one.told || (one.told >= 3 && level < 3))) hello(peer);
     },
     /** How this place moves a file's bytes to a place it asks, while it has a way: the first link's, or `peer`'s own. */

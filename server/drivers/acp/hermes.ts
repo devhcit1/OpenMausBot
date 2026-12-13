@@ -37,31 +37,28 @@ function quoteYaml(value: string): string {
 }
 
 function upsertHermesProvider(text: string, hostId: string, baseUrl: string, apiKey: string): string {
-  const block = [`  ${hostId}:`, `    base_url: ${quoteYaml(baseUrl)}`, `    api_key: ${quoteYaml(apiKey)}`, ""].join(
-    "\n",
-  );
-  if (/^providers:\s*$/m.test(text)) {
-    const replaced = replaceHermesHostBlock(text, hostId, block);
-    if (replaced !== null) return replaced;
-    return text.replace(/^providers:\s*$/m, `providers:\n${block.trimEnd()}`);
-  }
-  const prefix = text && !text.endsWith("\n") ? `${text}\n` : text;
-  return `${prefix}\nproviders:\n${block}`;
-}
-
-/** Replace `  hostId:` through the next sibling 2-space key or a top-level key. */
-function replaceHermesHostBlock(text: string, hostId: string, block: string): string | null {
+  const block = [`  ${hostId}:`, `    base_url: ${quoteYaml(baseUrl)}`, `    api_key: ${quoteYaml(apiKey)}`];
   const lines = text.split("\n");
-  const start = lines.findIndex((line) => line === `  ${hostId}:`);
-  if (start < 0) return null;
-  let end = start + 1;
-  while (end < lines.length) {
-    const line = lines[end]!;
-    if (/^  \S/.test(line) || /^\S/.test(line)) break;
-    end++;
+  const header = lines.findIndex((line) => /^providers:[ \t\r]*$/.test(line));
+  if (header < 0) {
+    const prefix = text && !text.endsWith("\n") ? `${text}\n` : text;
+    return `${prefix}\nproviders:\n${block.join("\n")}\n`;
   }
-  while (end > start + 1 && lines[end - 1] === "") end--;
-  return [...lines.slice(0, start), ...block.replace(/\n$/, "").split("\n"), ...lines.slice(end)].join("\n");
+
+  let providersEnd = header + 1;
+  while (providersEnd < lines.length && !/^[^\s#]/.test(lines[providersEnd]!)) providersEnd++;
+  const providers = lines.slice(header + 1, providersEnd);
+  const host = providers.findIndex((line) => line.trimEnd() === block[0]);
+  const providerBlock = lines[header]!.endsWith("\r") ? block.map((line) => `${line}\r`) : block;
+  if (host < 0) {
+    lines.splice(header + 1, 0, ...providerBlock);
+  } else {
+    let end = host + 1;
+    while (end < providers.length && !/^ {2}[^\s#]/.test(providers[end]!)) end++;
+    while (end > host + 1 && /^\s*(?:#|$)/.test(providers[end - 1]!)) end--;
+    lines.splice(header + 1 + host, end - host, ...providerBlock);
+  }
+  return lines.join("\n");
 }
 
 export function ensureHermesInjectProvider(
@@ -72,6 +69,10 @@ export function ensureHermesInjectProvider(
   if (!inject) return modelId;
   const host = localHost(inject.host);
   if (!host) return modelId;
+
+  const matched = hermesMatchingCustomProvider(env, host);
+  const reused = matched !== null ? hermesCustomModelId(matched, inject.model, hermesProviderNames(env)) : null;
+  if (reused) return reused;
 
   const dir = env.HERMES_HOME || harnessHome("hermes", env);
   mkdirSync(dir, { recursive: true });
@@ -91,16 +92,48 @@ export function ensureHermesInjectProvider(
       chmodSync(path, 0o600);
     } catch {}
   }
-  return hermesAcpModelId(modelId) ?? modelId;
+  return hermesAcpModelId(modelId, env) ?? modelId;
+}
+
+/** `custom:<model>` for bare custom; `custom:<name>:<model>` when Hermes' provider is `custom:<name>`.
+ * Null when bare `custom:<model>` would be parsed as another configured provider (e.g. `custom:qwen:latest`). */
+function hermesCustomModelId(providerName: string, model: string, providers: ReadonlySet<string>): string | null {
+  if (providerName) return `custom:${providerName}:${model}`;
+  const colon = model.indexOf(":");
+  if (colon > 0 && providers.has(model.slice(0, colon))) return null;
+  return `custom:${model}`;
+}
+
+function hermesProviderNames(env: Record<string, string | undefined>): Set<string> {
+  const dir = env.HERMES_HOME || harnessHome("hermes", env);
+  try {
+    const config = yamlMap(parseYaml(readFileSync(join(dir, "config.yaml"), "utf8")));
+    const legacy = Array.isArray(config.custom_providers) ? config.custom_providers : [];
+    const legacyNames = legacy
+      .map((entry) => yamlString(yamlMap(entry).name))
+      .filter((name) => name.length > 0);
+    return new Set([...Object.keys(yamlMap(config.providers)), ...legacyNames]);
+  } catch {
+    return new Set();
+  }
 }
 
 /** ACP session/set_model id; Hermes parse_model_input reads `custom:name:model`. */
-export function hermesAcpModelId(modelId: string | null | undefined): string | null {
+export function hermesAcpModelId(
+  modelId: string | null | undefined,
+  env: Record<string, string | undefined> = process.env,
+): string | null {
   const inject = decodeInjectId(modelId);
-  if (inject) return `custom:${inject.host}:${inject.model}`;
+  if (inject) {
+    const host = localHost(inject.host);
+    const matched = host ? hermesMatchingCustomProvider(env, host) : null;
+    const reused = matched !== null ? hermesCustomModelId(matched, inject.model, hermesProviderNames(env)) : null;
+    if (reused) return reused;
+    return `custom:${inject.host}:${inject.model}`;
+  }
   // Hermes' own ACP ids are `<provider>:<model>` (`openrouter:qwen/qwen3.8-max`), forwarded untouched.
   const native = typeof modelId === "string" ? modelId.trim() : "";
-  if (native && !native.includes(INJECT_SEP) && /^[a-z0-9_-]+:[\w./:-]+$/i.test(native)) return native;
+  if (native && !native.includes(INJECT_SEP) && /^[a-z0-9_-]+:[\w./:+@-]+$/i.test(native)) return native;
   return null;
 }
 
@@ -264,6 +297,39 @@ function hermesUsesProbedProvider(env: Record<string, string | undefined>): bool
   }
 }
 
+/** Hermes custom provider already targeting this host: `""` for bare `custom`, `"local"` for `custom:local`, else null. */
+function hermesMatchingCustomProvider(
+  env: Record<string, string | undefined>,
+  host: { baseUrl: string },
+): string | null {
+  const dir = env.HERMES_HOME || harnessHome("hermes", env);
+  try {
+    const text = readFileSync(join(dir, "config.yaml"), "utf8");
+    const provider = hermesConfigDefault(text)?.provider.toLowerCase() ?? "";
+    if (provider !== "custom" && !provider.startsWith("custom:")) return null;
+    const config = yamlMap(parseYaml(text));
+    const providers = yamlMap(config.providers);
+    const named = provider.startsWith("custom:") ? provider.slice("custom:".length) : "";
+    const baseUrl =
+      yamlString(yamlMap(config.model).base_url) ||
+      yamlString(yamlMap(named ? providers[named] : providers.custom).base_url) ||
+      yamlString(config.base_url);
+    if (!baseUrl) return null;
+    const configured = new URL(baseUrl);
+    const target = new URL(host.baseUrl);
+    const loopback = PROBED_LOOPBACK_HOSTS.has(configured.hostname) && PROBED_LOOPBACK_HOSTS.has(target.hostname);
+    const path = (value: string) => value.replace(/\/+$/, "") || "/";
+    const matches =
+      (loopback || configured.hostname === target.hostname) &&
+      configured.protocol === target.protocol &&
+      configured.port === target.port &&
+      path(configured.pathname) === path(target.pathname);
+    return matches ? named : null;
+  } catch {
+    return null;
+  }
+}
+
 export const HERMES_ACP_MODELS_TIMEOUT_ENV = "HERMES_ACP_MODELS_TIMEOUT_MS";
 /** Hermes with several providers answers initialize in about a second but session/new, which carries
  * the models, in ~6-7 s. */
@@ -424,13 +490,13 @@ const support: AcpSupport = {
   displayName: "Hermes",
   access: "custom",
   models: EMPTY,
+  effortLevels: ["none", "low", "medium", "high", "xhigh"],
   resolveModels: (env: Record<string, string | undefined>, config: any, _instanceId: string, _fresh?: boolean, allowEnv?: readonly string[]) => resolveHermesModels(env, config, allowEnv),
   resolveTurnModel: (model, env) => {
     // Never inherit a broad or stale compatibility grant from the parent; bind one concrete model.
     bindHermesScreenshotCompat(env, model);
     if (!model) return model;
-    ensureHermesInjectProvider(model, env);
-    return model;
+    return ensureHermesInjectProvider(model, env);
   },
   defaultCli: "hermes",
   nativeSource: "hermes.acp",
@@ -473,13 +539,27 @@ const support: AcpSupport = {
     }
     // Decode only: ensure* here would read process.env and rewrite the user's real ~/.hermes/config.yaml.
     const native = hermesAcpModelId(turn.model);
-    if (!native) return;
-    await applySetting(
-      request,
-      "session/set_model",
-      { sessionId, modelId: native },
-      `model "${native}"`,
-    );
+    if (native) {
+      await applySetting(
+        request,
+        "session/set_model",
+        { sessionId, modelId: native },
+        `model "${native}"`,
+      );
+    }
+    // Hermes' ACP maps `reasoning_effort` onto the live agent's reasoning config; with no effort, `default` resets a
+    // pooled session to Hermes' own level (`/reasoning reset`; the gateway server refuses any value outside its
+    // choices, "" included). An older build refusing the option (method/params rejected) just runs at its own
+    // effort; a timeout or transport failure could leave the previous turn's effort active, so it fails the turn.
+    const effort = turn.effort ?? "default";
+    try {
+      await request("session/set_config_option", { sessionId, configId: "reasoning_effort", value: effort });
+    } catch (e) {
+      const code = (e as { code?: unknown }).code;
+      if (code !== -32601 && code !== -32602) {
+        throw new Error(`Hermes rejected effort "${effort}" via session/set_config_option: ${(e as Error).message}`);
+      }
+    }
   },
   buildPromptText: (turn) => (turn.system ? `${turn.system}\n\n${turn.text}` : turn.text),
 };

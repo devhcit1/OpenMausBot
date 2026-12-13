@@ -5,6 +5,7 @@ import { FEEDBACK_URL, HELP_CENTER_URL, desktopAppVersion, openExternalLink } fr
 import { t } from "@/lib/i18n";
 import { useStoreDispatch } from "@/state/store-select";
 import { AboutDialog } from "../../AboutDialog";
+import { askUpdateAllWhenShown } from "../../devices/UpdateAll";
 import { DailyCheckinRow, OffTheGridRow, UsageDataRow } from "../../PrivacyRows";
 import { ChatTextSizeRow, ChatWidthRow, FontRow, SidebarToolsLayoutRow, UsageIndicatorRow } from "../../AppearanceSelectRows";
 import {
@@ -18,6 +19,7 @@ import { CustomThemesSettings } from "../../CustomThemesSettings";
 import { DiagnosticsRow } from "../../DiagnosticsRow";
 import { NotificationRows } from "../../NotificationSettingsRows";
 import { OpenAtLoginRow } from "../../OpenAtLoginRow";
+import { PointAndAskRow } from "../../PointAndAskRow";
 import { PinnedPanelsSettings } from "../../PinnedPanelsSettings";
 import { RemoteComputerSection } from "../../RemoteComputerSection";
 import { SettingRow, SettingsGroup, SettingsLinkRow, SettingsRows, Switch } from "../../SettingsPrimitives";
@@ -53,6 +55,8 @@ export function AppPage() {
             : ctx.home || ctx.client ? <SettingRow title={appVersionLine} subtitle={t("settings.updates.fromPackage")}>{null}</SettingRow>
               : <InertRow title={appVersionLine} reason={t("settings.inert.checkFromHere", { place: computer.name })}
                 control={<button type="button" className="ui-button" tabIndex={-1}>{t("settings.updates.check")}</button>} />}
+          {window.ogb?.updateAll && desk && <SettingsLinkRow title={t("devicesPage.updateAll.button")}
+            onClick={() => { askUpdateAllWhenShown(); dispatch({ type: "toggleAppSettings", open: true, section: "devices" }); }} />}
         </SettingsRows>
       </SettingsGroup>
     )}
@@ -62,6 +66,7 @@ export function AppPage() {
         <SettingsRows selectWidth={208}>
           <LanguageRow simple />
           <NotificationRows simple />
+          <PointAndAskRow />
         </SettingsRows>
       </SettingsGroup>
     )}
@@ -134,6 +139,7 @@ export function GeneralPage() {
         <SendKeyRow simple />
         <FollowUpRow simple />
         {window.ogb?.talkShortcut ? <TalkShortcutRow /> : elsewhere(window.ogb?.talkShortcut, ctx) && ctx.cloud ? <InertRow title={t("settings.search.talk")} control={<span className="text-[13px] leading-5 text-ink-secondary">{t("settings.general.talkOff")}</span>} /> : null}
+        <PointAndAskRow />
       </SettingsRows>
     </SettingsGroup></AdvancedPagePart>
     <AdvancedPagePart anchor="notifications"><SettingsGroup label={t("notifications.title")} block="notifications"

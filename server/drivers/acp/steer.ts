@@ -1,6 +1,6 @@
 // ACP has no steer method, so each agent takes a message into its running turn its own way: a slash command it
 // advertises (`available_commands_update`, Hermes), an extension request (`_session/steering`, OpenCode 2.3.0), or a
-// second session/prompt (Devin, 3000.13.4).
+// second session/prompt (Devin, 3000.13.4; Antigravity's CLI, 1.5.0).
 import type { SteerOutcome } from "../../contracts.ts";
 
 /** How an agent takes a person's message into its running turn. */
@@ -27,6 +27,9 @@ export interface AcpPromptSteer {
   capability?: string;
   /** For an agent that does not announce the capability: whether this process's environment opts in. */
   enabled?(env: Record<string, string | undefined>): boolean;
+  /** For an agent that steers from a release on, announcing nothing: whether this process's `initialize` result reports
+   * such a release (Antigravity's CLI, 1.5.0). Asked before `enabled` and `capability`. */
+  supported?(initializeResult: unknown): boolean;
   /** The run a prompt reply ends; replies of one run report their usage once. */
   run?(response: unknown): string | undefined;
   /** A steer reply that only reports its message was taken into the running turn; the turn's own reply is the outcome. */
@@ -46,6 +49,8 @@ export interface AcpTurnSteering {
   replies?: unknown[];
   /** A steer prompt that failed after it was reported as steered. */
   failure?: unknown;
+  /** True once a steer was dispatched and not conclusively refused. */
+  steered?: boolean;
 }
 
 /** The names an `available_commands_update` advertises, or null when it is not one. */
@@ -66,12 +71,21 @@ export function acpTurnSteering(support: AcpCommandSteer, running: () => boolean
   // One steer out at a time, so each answer belongs to the one steer that is out.
   let previous: Promise<void> = Promise.resolve();
   let out = 0;
+  let steered = false;
 
   const start = (text: string): { outcome: Promise<SteerOutcome>; done: Promise<void> } => {
     const guidance = text.trim();
     if (!guidance || !open()) return { outcome: Promise.resolve("refused"), done: Promise.resolve() };
     let decide: (outcome: SteerOutcome) => void = () => {};
-    const outcome = new Promise<SteerOutcome>((resolve) => { decide = resolve; });
+    let decided = false;
+    const outcome = new Promise<SteerOutcome>((resolve) => {
+      decide = (result) => {
+        if (decided) return;
+        decided = true;
+        if (result !== "refused") steered = true;
+        resolve(result);
+      };
+    });
     const own = { verdict: null as "accepted" | "refused" | null, decide };
     flight = own;
     out += 1;
@@ -88,6 +102,7 @@ export function acpTurnSteering(support: AcpCommandSteer, running: () => boolean
   };
 
   return {
+    get steered() { return steered || out > 0; },
     swallow(chunk) {
       const own = flight;
       const verdict = own ? support.answer(chunk) : null;
@@ -115,17 +130,27 @@ export function acpTurnSteering(support: AcpCommandSteer, running: () => boolean
  * else, a timeout included, may have been delivered. */
 export function acpRequestSteering(running: () => boolean, send: (text: string) => Promise<unknown>): AcpTurnSteering {
   let previous: Promise<unknown> = Promise.resolve();
+  let out = 0;
+  let steered = false;
   const one = async (text: string): Promise<SteerOutcome> => {
     const guidance = text.trim();
     if (!guidance || !running()) return "refused";
+    out += 1;
     try {
       const answer = await send(guidance) as { outcome?: unknown } | null;
-      return answer?.outcome === "promptRequired" ? "refused" : "steered";
+      if (answer?.outcome === "promptRequired") return "refused";
+      steered = true;
+      return "steered";
     } catch (error) {
-      return typeof (error as { code?: unknown } | null)?.code === "number" ? "refused" : "indeterminate";
+      if (typeof (error as { code?: unknown } | null)?.code === "number") return "refused";
+      steered = true;
+      return "indeterminate";
+    } finally {
+      out -= 1;
     }
   };
   return {
+    get steered() { return steered || out > 0; },
     swallow: () => false,
     steer(text) {
       const outcome = previous.then(() => one(text));
@@ -143,10 +168,14 @@ export function acpPromptSteering(running: () => boolean, send: (text: string) =
   const pending = new Set<Promise<unknown>>();
   const steering: AcpTurnSteering = {
     replies: [],
+    steered: false,
     swallow: () => false,
     async steer(text) {
       const guidance = text.trim();
-      if (!guidance || answered || !running()) return "refused";
+      // A steered prompt keeps the turn running after the turn's own prompt answered, so another steer can join it
+      // until the last one settles.
+      if (!guidance || !running() || (answered && pending.size === 0)) return "refused";
+      steering.steered = true;
       const sent = send(guidance).then(
         (reply) => { steering.replies!.push(reply); },
         (error) => { steering.failure ??= error; },
@@ -156,7 +185,11 @@ export function acpPromptSteering(running: () => boolean, send: (text: string) =
     },
     promptAnswered() {
       answered = true;
-      return pending.size ? Promise.all(pending).then(() => undefined) : null;
+      if (!pending.size) return null;
+      return (async () => {
+        // Steers added while these are awaited extend the turn, so drain until none is left.
+        while (pending.size) await Promise.all(pending);
+      })();
     },
   };
   return steering;
@@ -184,7 +217,9 @@ export function turnSteering(support: AcpSteerSupport, io: AcpSteerIo): AcpTurnS
       (text) => io.extension(support.method, text));
   }
   if ("kind" in support && support.kind === "prompt") {
-    return acpPromptSteering(() => io.open() && (support.enabled ? support.enabled(io.env) : io.initializeResult()?.agentCapabilities?._meta?.[support.capability ?? ""] === true), io.prompt);
+    const steers = () => support.supported ? support.supported(io.initializeResult())
+      : support.enabled ? support.enabled(io.env) : io.initializeResult()?.agentCapabilities?._meta?.[support.capability ?? ""] === true;
+    return acpPromptSteering(() => io.open() && steers(), io.prompt);
   }
   return acpTurnSteering(support, () => io.open() && io.commands()?.has(support.command) === true, io.prompt);
 }

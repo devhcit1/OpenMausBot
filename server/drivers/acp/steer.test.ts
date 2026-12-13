@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { acpPromptSteering, acpRequestSteering, acpTurnSteering, advertisedCommands, type AcpCommandSteer as AcpSteerSupport } from "./steer.ts";
+import { acpPromptSteering, acpRequestSteering, acpTurnSteering, advertisedCommands, turnSteering, type AcpCommandSteer as AcpSteerSupport, type AcpSteerIo } from "./steer.ts";
 
 const support: AcpSteerSupport = {
   command: "steer",
@@ -150,12 +150,76 @@ describe("acpPromptSteering", () => {
     expect(steering.replies).toEqual([{ stopReason: "end_turn" }]);
   });
 
+  it("takes another steer while a steered prompt is still running, and waits for every one", async () => {
+    const answers: Array<(reply: unknown) => void> = [];
+    const steering = acpPromptSteering(() => true, () => new Promise((resolve) => { answers.push(resolve); }));
+    expect(await steering.steer("one")).toBe("steered");
+    const ended = steering.promptAnswered();
+    expect(await steering.steer("two")).toBe("steered");
+    let settled = false;
+    void ended!.then(() => { settled = true; });
+    answers[0]({ stopReason: "end_turn", answer: 1 });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    answers[1]({ stopReason: "end_turn", answer: 2 });
+    await ended;
+    expect(steering.replies).toEqual([{ stopReason: "end_turn", answer: 1 }, { stopReason: "end_turn", answer: 2 }]);
+    expect(await steering.steer("late")).toBe("refused");
+  });
+
   it("refuses after the turn's own prompt is answered, and keeps a failed steer's error", async () => {
     const failing = acpPromptSteering(() => true, () => Promise.reject(new Error("boom")));
+    expect(failing.steered).toBe(false);
     expect(await failing.steer("x")).toBe("steered");
+    expect(failing.steered).toBe(true);
     await failing.promptAnswered();
     expect(failing.failure).toBeInstanceOf(Error);
     expect(await failing.steer("late")).toBe("refused");
-    expect(await acpPromptSteering(() => false, async () => ({})).steer("x")).toBe("refused");
+    const closed = acpPromptSteering(() => false, async () => ({}));
+    expect(await closed.steer("x")).toBe("refused");
+    expect(closed.steered).toBe(false);
+  });
+
+  it("tracks steered only after a non-refused steer for request and command steering", async () => {
+    const refusedReq = acpRequestSteering(() => true, async () => ({ outcome: "promptRequired" }));
+    expect(await refusedReq.steer("x")).toBe("refused");
+    expect(refusedReq.steered).toBe(false);
+    const acceptedReq = acpRequestSteering(() => true, async () => ({ outcome: "steered" }));
+    expect(await acceptedReq.steer("x")).toBe("steered");
+    expect(acceptedReq.steered).toBe(true);
+    const { steering: cmd, sent } = fixture();
+    expect(cmd.steered).toBe(false);
+    const refused = cmd.steer("one");
+    await tick();
+    expect(cmd.steered).toBe(true);
+    cmd.swallow("no: busy");
+    sent[0]!.answer();
+    expect(await refused).toBe("refused");
+    await tick();
+    expect(cmd.steered).toBe(false);
+    const accepted = cmd.steer("two");
+    await tick();
+    cmd.swallow("ok: queued");
+    sent[1]!.answer();
+    expect(await accepted).toBe("steered");
+    await tick();
+    expect(cmd.steered).toBe(true);
+  });
+});
+
+describe("a prompt steer gated by the release initialize reports", () => {
+  const io = (initializeResult: unknown, env: Record<string, string> = {}): AcpSteerIo & { sent: string[] } => {
+    const sent: string[] = [];
+    return { sent, open: () => true, commands: () => undefined, initializeResult: () => initializeResult, env, prompt: async (text) => { sent.push(text); return {}; }, extension: async () => ({}) };
+  };
+  const supported = (initializeResult: unknown) => (initializeResult as { agentInfo?: { version?: string } }).agentInfo?.version === "1.5.0";
+
+  it("steers when `supported` says so, before `enabled` or the capability are asked", async () => {
+    const steering = io({ agentInfo: { version: "1.5.0" } }, { OPT_IN: "0" });
+    expect(await turnSteering({ kind: "prompt", supported, enabled: (env) => env.OPT_IN === "1" }, steering).steer("more")).toBe("steered");
+    expect(steering.sent).toEqual(["more"]);
+    const older = io({ agentInfo: { version: "1.4.9" }, agentCapabilities: { _meta: { midTurn: true } } }, { OPT_IN: "1" });
+    expect(await turnSteering({ kind: "prompt", supported, capability: "midTurn", enabled: () => true }, older).steer("more")).toBe("refused");
+    expect(older.sent).toEqual([]);
   });
 });

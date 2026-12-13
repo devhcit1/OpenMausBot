@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { SidebarSectionHeader } from "./SidebarSectionHeader";
+import { departmentCardTint } from "./SidebarTeamColor";
 
 describe("SidebarSectionHeader", () => {
   it("exposes collapse and keyboard reorder semantics without a fake grip button", () => {
@@ -22,8 +23,48 @@ describe("SidebarSectionHeader", () => {
     expect(html).toContain('aria-hidden="true"');
     expect(html).not.toContain('role="button"');
     expect(html).not.toContain("Delete Work department");
-    expect(html.indexOf(">Work</span>")).toBeLessThan(html.indexOf("lucide-chevron-down"));
+    expect(html.indexOf(">Work</span>")).toBeLessThan(html.indexOf('data-section-chevron="open"'));
     expect(html).not.toContain("uppercase");
+  });
+
+  it("marks a coloured department with one solid dot before its name, and leaves an uncoloured one as it was", () => {
+    const heading = (props: Partial<Parameters<typeof SidebarSectionHeader>[0]> = {}) => renderToStaticMarkup(
+      createElement(SidebarSectionHeader, { name: "Work", collapsed: false, onToggle: () => {}, reorderable: true, dragging: false, department: true, ...props }),
+    );
+    for (const line of [true, false]) {
+      const html = heading({ line, color: "blue" });
+      expect(html).toContain('data-section-color="blue"');
+      expect(html).toContain("background:#377FE6");
+      expect(html.indexOf("data-section-color")).toBeLessThan(html.indexOf(">Work</span>"));
+      expect(heading({ line })).not.toContain("data-section-color");
+    }
+    expect(heading({ department: false, color: "blue" })).not.toContain("data-section-color");
+  });
+
+  it("always shows a department's tucked heading, so its card has a name at rest", () => {
+    const html = renderToStaticMarkup(
+      createElement(SidebarSectionHeader, { name: "Work", collapsed: false, onToggle: () => {}, reorderable: true, dragging: false, line: true, department: true, tucked: true }),
+    );
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain("text-[12px]");
+    expect(html).not.toContain("max-h-0");
+  });
+
+  it("keeps another tucked heading in the page for the keyboard and a screen reader, shown by its card", () => {
+    const html = renderToStaticMarkup(
+      createElement(SidebarSectionHeader, { name: "Bots", collapsed: false, onToggle: () => {}, reorderable: true, dragging: false, line: true, tucked: true }),
+    );
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toMatch(/max-h-0[^"]*group-hover\/card:max-h-6[^"]*group-has-\[:focus-visible\]\/card:max-h-6[^"]*touch:max-h-6/);
+  });
+
+  it("tucks a coloured department's heading like any other: its card wears the colour, light and solid", () => {
+    const html = renderToStaticMarkup(
+      createElement(SidebarSectionHeader, { name: "Work", collapsed: false, onToggle: () => {}, reorderable: true, dragging: false, line: true, department: true, tucked: true, color: "blue" }),
+    );
+    expect(html).not.toContain("data-section-color");
+    expect(departmentCardTint("blue")?.background).toMatch(/^color-mix\(in srgb, .+ 2\.5%, transparent\)$/);
+    expect(departmentCardTint(undefined)).toBeUndefined();
   });
 
   it("gives a department the same folder and heading type in Advanced, and leaves other headings quiet", () => {
@@ -137,7 +178,9 @@ describe("SidebarSectionHeader as a Simple-mode line", () => {
     expect(html).not.toContain("Delete Work department");
     expect(html).not.toContain("lucide-grip-vertical");
     expect(html).not.toContain("lucide-trash");
-    expect(html).toMatch(/lucide-chevron-down shrink-0 text-ink-secondary opacity-0 transition-opacity group-hover\/section:opacity-100 group-focus-within\/section:opacity-100 touch:opacity-100/);
+    const chevron = /<svg[^>]*data-section-chevron="open"[^>]*>/.exec(html)?.[0] ?? "";
+    expect(chevron).toMatch(/class="[^"]*lucide-chevron-right[^"]*\brotate-90\b/);
+    expect(html).not.toMatch(/data-section-chevron[^>]*opacity-0/);
     expect(html.indexOf(">Work</span>")).toBeLessThan(html.indexOf("Actions for Work department"));
     const button = { id: "dots" };
     const dots = nodes(element.props.children).find((node) => node.props["aria-label"] === "Actions for Work department")!;
@@ -171,7 +214,7 @@ describe("SidebarSectionHeader as a Simple-mode line", () => {
     expect(renderToStaticMarkup(toggle)).toContain("lucide-folder-open");
   });
 
-  it("shows no row count, only the chevron on hover or focus", () => {
+  it("shows no row count beside the chevron", () => {
     const html = renderToStaticMarkup(line());
     expect(html).not.toContain("tabular-nums");
     expect(html.replace(/<svg.*?<\/svg>/g, "")).not.toMatch(/>\d+</);
@@ -227,11 +270,12 @@ describe("SidebarSectionHeader as a Simple-mode line", () => {
   it("shows a collapsed line's chevron and attention badges", () => {
     const html = renderToStaticMarkup(line({ collapsed: true, attention: { waiting: 1, unread: 2, working: 1 } }));
     expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain("lucide-chevron-right");
+    expect(html).toContain('data-section-chevron="closed"');
     expect(html).toContain("1 waiting for you");
     expect(html).toContain("2 unread");
     expect(html).toContain("1 working");
-    expect(renderToStaticMarkup(line())).not.toContain("lucide-chevron-right");
+    expect(html.indexOf("data-section-chevron")).toBeLessThan(html.indexOf("data-section-trail"));
+    expect(html.indexOf("data-section-trail")).toBeLessThan(html.indexOf("data-section-mark"));
   });
 
   it("marks a collapsed line with a dot for waiting and one for unread, so a wait never hides unread rows", () => {

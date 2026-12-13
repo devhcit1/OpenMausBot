@@ -5,12 +5,16 @@ import { activeLocale, documentLanguage, t } from "@/lib/i18n";
 import { modelColor, modelFamily } from "@/lib/model-color";
 import { formatTokens, usdText } from "@/lib/usage";
 import { formatCost, formatDuration } from "@/lib/usage-trace";
-import { api, useStore } from "@/state/store";
+import { api, type Bot, type InstanceInfo } from "@/state/store";
+import { sameFields, useStoreSelector } from "@/state/store-select";
 import type { LocaleKey } from "@/locales";
 import type { InsightBucket, InsightEntry, InsightTotals, UsageInsights } from "../../../shared/usage-insights";
 import { BotAvatar } from "../Avatar";
 import { Select } from "../Select";
 import { modelName } from "./TraceWaterfall";
+
+const EMPTY_BOTS: Bot[] = [];
+const EMPTY_INSTANCES: InstanceInfo[] = [];
 
 export type InsightMetric = "cost" | "tokens";
 
@@ -270,7 +274,7 @@ function ProviderChart({ data, metric, providers, includesPlan = false }: { data
             })}
             {labelled.map((index) => (
               <text key={index} x={xAt(index)} y={height - 4} textAnchor={axisAnchor(index, buckets.length)}
-                className="fill-ink-tertiary text-[11px] uppercase tracking-[0.04em]">{bucketLabel(buckets[index]!.start, "axis")}</text>
+                className="fill-ink-tertiary text-[11px]">{bucketLabel(buckets[index]!.start, "axis")}</text>
             ))}
             {hover !== null && (
               <g>
@@ -479,7 +483,7 @@ function ActivityHeatmap({ data }: { data: UsageInsights }) {
       </div>
       <div className="grid grid-cols-[2rem_minmax(0,1fr)] gap-x-2" data-testid="insight-heatmap">
         <div className="grid grid-rows-7 gap-[3px]">
-          {WEEK_ORDER.map((weekday) => <span key={weekday} className="flex items-center text-[11px] uppercase leading-none tracking-[0.04em] text-ink-tertiary">{weekdayName(weekday, "short")}</span>)}
+          {WEEK_ORDER.map((weekday) => <span key={weekday} className="flex items-center text-[11px] leading-none text-ink-tertiary">{weekdayName(weekday, "short")}</span>)}
         </div>
         <div className="grid grid-rows-7 gap-[3px]">
           {WEEK_ORDER.map((weekday) => (
@@ -498,7 +502,7 @@ function ActivityHeatmap({ data }: { data: UsageInsights }) {
           ))}
         </div>
         <span />
-        <div className="relative mt-1.5 h-3 text-[11px] uppercase tracking-[0.04em] text-ink-tertiary">
+        <div className="relative mt-1.5 h-3 text-[11px] text-ink-tertiary">
           {[0, 6, 12, 18].map((hour) => <span key={hour} className="absolute" style={{ left: `${(hour / 24) * 100}%` }}>{hourName(hour)}</span>)}
         </div>
       </div>
@@ -623,8 +627,14 @@ function entryLabel(board: Board, entry: InsightEntry, instances: Parameters<typ
 }
 
 export function Breakdown({ data, metric, groupLabel }: { data: UsageInsights; metric: InsightMetric; groupLabel: GroupLabel }) {
-  const { state } = useStore();
   const [board, setBoard] = useState<Board>("models");
+  const { bots, instances } = useStoreSelector(
+    (s) => ({
+      bots: board === "bots" ? s.bots : EMPTY_BOTS,
+      instances: board === "models" ? s.instances : EMPTY_INSTANCES,
+    }),
+    sameFields,
+  );
   const size = (value: { costUsd: number | null; billedCostUsd?: number | null } & Pick<InsightTotals, "input" | "cachedInput" | "output">) =>
     metric === "cost" ? billedOf(value) : tokensOf(value);
   const boardLabel = (value: Board) => t(value === "time" && data.unit === "hour" ? "insights.byHour" : BOARD_KEYS[value]);
@@ -652,9 +662,9 @@ export function Breakdown({ data, metric, groupLabel }: { data: UsageInsights; m
     const peak = Math.max(0, ...entries.map(size));
     const whole = data[board].reduce((sum, entry) => sum + size(entry), 0);
     rows = entries.map((entry, index) => {
-      const bot = board === "bots" ? state.bots.find((item) => `bot:${item.id}` === entry.key) : undefined;
+      const bot = board === "bots" ? bots.find((item) => `bot:${item.id}` === entry.key) : undefined;
       const color = entryColor(board, entry);
-      const label = bot?.name ?? entryLabel(board, entry, state.instances, groupLabel);
+      const label = bot?.name ?? entryLabel(board, entry, instances, groupLabel);
       return (
         <div role="row" key={entry.key} className={cn(header, "rounded-lg px-1 py-2 text-[13px] hover:bg-menu-hover")}>
           <span role="cell" className="text-right text-[11px] tabular-nums text-ink-tertiary">{index + 1}</span>

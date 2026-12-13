@@ -44,7 +44,7 @@ text and extra work can increase token usage.
 | Key under `features` | Default | Effect | Work or cost to consider |
 | --- | --- | --- | --- |
 | `skillAuthoring` | On | Lets bots draft skills for review. | Drafting uses the bot's engine; this is separate from automatic skill review. |
-| `skillReview` | Off | Reviews long conversations and updates learned skills; also requires `skillAuthoring`. | Background model calls. `skillReviewSteps` controls the interval. |
+| `skillReview` | Off | Reviews a conversation after `skillReviewSteps` tool steps and updates learned skills; words in a message (such as "no", "stop" or "remember") never start one; also requires `skillAuthoring`. The review can list, search and read skills before it writes, and patches an existing skill instead of adding a duplicate. It has no shell, files or network. A routine's run can start a review too, at most once a day per routine and only when a tool in the run failed twice and then worked; no one watches a routine, so that review only proposes its changes for the owner to confirm. While on, a person can also ask for a review of one conversation now: **Review this now** in the chat's ⋯ menu, or `/refine [what to look at]` as a message, which goes to the review instead of the bot. The chat shows that it started and then its result: each change with Undo, or one line saying there was nothing to change. It runs once the bot finishes its turn, joins one already running, and goes through the same checks. | Background model calls, up to five per review when it looks skills up. `skillReviewSteps` sets the interval. |
 | `showToolCalls` | Off | Shows individual tool runs in the transcript. | Display option; it does not start tool runs. |
 | `browser` | On | Makes the built-in browser available, subject to engine and bot settings. | Browser work and the model turns using it still have their usual costs. |
 | `sharedComputers` | Single-owner lending only | Controls ordinary server lending; the bots' home has separate rules below. | Ordinary lending asks for consent; making a server home uses the home workflow. |
@@ -59,7 +59,18 @@ text and extra work can increase token usage.
 | `agentsToolBridge` | Off, except eligible local-model turns | Lists a smaller tool catalog with `find_tool` and `use_tool`. | Tool lookup can add model calls; smaller initial context is not a guaranteed saving. See [Agents tool bridge](agents-tool-bridge.md) for eligibility and measurements. |
 | `savedSteps` | On | Allows saving and repeating computer tasks from their steps on a supported host. | Currently requires a Mac server. Enabling it does not add host support. |
 | `usbPhoneTakeover` | Off | Shows the server's USB Android phone live in the Screen panel and lets a person take it over from the bots. | Not offered on a Cloud home or a hosted workspace. The first use downloads the scrcpy server (734 KB) from GitHub. |
-| `allPlaces` | Off | In the desktop app, this computer's page is given every place that is the person's own (My Cloud, servers they connected or set up that say they are the one owner, and their computers at home) with each one's bots, for one list. | Read from this computer's own `config.json` only; other servers need no setting. While it and "together" are on, the app asks each such server for its bots once a minute while its window is in use, and keeps their names in `places-seen.json`. |
+
+With `skillsLibrary` on, every time a bot loads a library skill (a `Skill` call
+naming it, a read of its `SKILL.md` by its full path, or a saved workflow it
+starts with `run_workflow`, in a chat, a routine or a hand-off) its use count,
+time and bot are written to `<data>/skills-library/usage.json`, once per bot per
+turn; Settings shows them on each skill. Renaming a skill keeps its count.
+
+With `skillsLibrary` on, every time a bot loads a library skill (a `Skill` call
+naming it, a read of its `SKILL.md` by its full path, or a saved workflow it
+starts with `run_workflow`, in a chat, a routine or a hand-off) its use count,
+time and bot are written to `<data>/skills-library/usage.json`, once per bot per
+turn; Settings shows them on each skill. Renaming a skill keeps its count.
 
 With `skillsLibrary` on, the every-bot skills a bot was taken off live in
 `<data>/skill-state/<bot id>/library-opt-out.json`. If that file is there but

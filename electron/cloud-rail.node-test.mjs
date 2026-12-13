@@ -6,6 +6,8 @@ import vm from "node:vm";
 import { parseCloudList } from "./cloud-list.mjs";
 import { addCloudView, createAddedCloudNotice, installCloudRail, railPlaces } from "./cloud-rail.mjs";
 import { otherCloudSnapshot } from "./cloud-plan-ipc.mjs";
+import { createLocalProfiles } from "./local-profiles.mjs";
+import { createPlaceSwitch } from "./place-switch.mjs";
 
 const HOME = "https://omb-u-1a2b3c4d5e6f.fly.dev", CLIENT_A = "https://omb-c-a.fly.dev", TEAM = "https://omb-t-acme.fly.dev", VPS = "https://bots.example.test";
 const LOCAL = "http://127.0.0.1:8799";
@@ -153,6 +155,20 @@ test("the rail's channels: the list only for the rail's own page, a circle only 
   assert.deepEqual(r.sent.slice(2), ["page:workspaces:changed", "rail:workspaces:changed"], "the rail came beside the page (or went): the page reads it again");
 });
 
+test("a place's page learns whether the rail stands beside it as tabs in its top bar, and hears when that changes", async () => {
+  let tabs = true;
+  const r = rail({ tabs: () => tabs });
+  r.w.lists = false;
+  assert.deepEqual(await r.call("workspaces:places"), { places: [], add: { cloud: false, link: false, address: false, organization: false }, beside: true, tabs: true });
+  r.installed.changed();
+  tabs = false;
+  r.installed.changed();
+  assert.equal(r.sent.length, 4, "tabs or the rail at the edge: the page reads it again");
+  r.w.beside = false;
+  tabs = true;
+  assert.deepEqual(await r.call("workspaces:places"), { places: [], add: { cloud: false, link: false, address: false, organization: false } }, "no rail beside it, no tabs either");
+});
+
 test("a circle's click goes through main's list of what is being opened, the rail's page reads it, and it hears when it changes", async () => {
   const asked = [], w = { trusted: true }, sent = [];
   let target = null;
@@ -172,6 +188,37 @@ test("a circle's click goes through main's list of what is being opened, the rai
   assert.deepEqual(sent, ["workspaces:changed"], "the rail's page reads the list again");
   installed.changed();
   assert.deepEqual(sent, ["workspaces:changed"], "and only when it changed");
+});
+
+test("the menu bar's Server list opens a place the way its tab does: through main's list of what is being opened, and only a place main listed", async () => {
+  const asked = [], changes = [];
+  let listed = [{ id: "a", name: "Client A", color: null, kind: "cloud", opens: true }, { id: "pending:c-new", name: "New", color: null, kind: "cloud", opens: true, cloudId: "c-new" },
+    { id: "signed-in:s-mini", name: "Mac mini", color: null, kind: "server", opens: false }];
+  const installed = installCloudRail({ ipcMain: { handle: () => {} }, guard: handler => handler, trusted: () => true, places: () => listed,
+    open: async (id, stale) => { asked.push(["open", id, stale()]); return "opened"; }, openCloud: async id => { asked.push(["cloud", id]); return "screen"; },
+    add: { choices: () => ({ cloud: false, link: false, address: false }), run: () => {} }, account: () => null, clipboard: {}, targets: () => [],
+    ask: async (id, run) => { asked.push(["ask", id]); return run(() => false); }, listChanged: () => changes.push(listed.length) });
+  assert.equal(await installed.open("a"), "opened");
+  assert.deepEqual(asked, [["ask", "a"], ["open", "a", false]], "listed before main switches, as a tab's click is");
+  asked.length = 0;
+  assert.equal(await installed.open("pending:c-new"), "screen", "a Cloud still being made opens its own screen, as its tab does");
+  assert.deepEqual(asked, [["ask", "pending:c-new"], ["cloud", "c-new"]]);
+  assert.throws(() => installed.open("signed-in:s-mini"), /isn't here/, "nothing to open there");
+  assert.throws(() => installed.open("elsewhere"), /isn't here/);
+  installed.changed();
+  installed.changed();
+  assert.deepEqual(changes, [3], "the menu is built again when the list changed, and only then");
+  listed = listed.slice(0, 1);
+  installed.changed();
+  assert.deepEqual(changes, [3, 1]);
+});
+
+test("a Cloud the Admin lists as offline is marked before any click; one that is only asleep, or running, is not", () => {
+  const power = { state: "asleep", since: 1_761_000_000_000, sleeps: true };
+  const clouds = parseCloudList([PRIMARY, entry({ status: "offline" }), entry({ id: "c-team", name: "Acme", color: "amber", teamId: "team-acme", role: "member", origin: TEAM, power })]);
+  const places = railPlaces({ saved: saved(), home: HOME, mine: HOME, state: session({ clouds }) });
+  assert.deepEqual(places.map(place => [place.id, place.offline ?? false]), [["home", false], ["a", true], ["acme", false], ["vps", false]]);
+  assert.equal(places.find(place => place.id === "a").server, undefined, "a Cloud, not a server of the person's own");
 });
 
 test("Settings → Servers on this computer's own page looks a server up and connects to it; a page main doesn't vouch for can't", () => {
@@ -492,6 +539,29 @@ test("workspaces of this computer's own with names: first after My Cloud is home
   const inWork = railPlaces({ saved: local, home: null, state: null, profiles: [{ id: "work", name: "Work", color: null, swatch: null, active: true }], computerSettling: "Juno" });
   assert.deepEqual(inWork.map(place => [place.id, place.active ?? false]), [["local", false], ["profile:work", true]], "Work on screen: This computer isn't marked too");
   assert.equal(inWork[0].settling, "Juno", "This computer opens once Juno, in Work, finishes");
+});
+
+test("clicking This computer again while Work is busy opens it immediately", async (t) => {
+  let running = "work", busy = true;
+  const wait = Promise.withResolvers();
+  t.after(() => { busy = false; wait.resolve(); });
+  const clean = { profile: () => running, leave: async () => { running = null; return true; } };
+  const local = createLocalProfiles({ registry: { list: () => [{ id: "work", name: "Work" }] }, clean,
+    home: () => "local", busy: async () => busy ? { name: "Coder" } : null, sleep: () => wait.promise });
+  const r = rail({ local, ask: createPlaceSwitch().ask, open: () => local.computer(),
+    places: () => railPlaces({ saved: saved("local"), profiles: local.places({ activeLocal: true }), computerSettling: local.settling()?.name }) });
+
+  const first = r.call("workspaces:open", "local");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await r.call("workspaces:places")).places[0].settling, "Coder");
+  assert.equal(running, "work");
+
+  const second = r.call("workspaces:open", "local");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(running, null);
+  assert.equal(await second, true);
+  wait.resolve();
+  assert.equal(await first, null);
 });
 
 test("＋'s new workspace and a workspace's menu: only while main offers it, only for a workspace main listed, never a Cloud or another account's", async () => {

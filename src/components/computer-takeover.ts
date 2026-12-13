@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LocalizedPanelError } from "@/lib/computer-messages";
+import { safeHttpUrl } from "@/lib/app-links";
 import { serverFetch } from "@/lib/relay-server";
 
 export interface TakeoverSnapshot {
@@ -80,14 +81,18 @@ export async function openProviderDesktop({ botId, title, request, join, current
     const viewerUrl = typeof joinUrl === "string" && joinUrl ? new URL(joinUrl, location.href).toString() : null;
     if (!current()) throw changed();
     if (!viewerUrl) throw new LocalizedPanelError("computer.err.noDesktopLink");
+    // The link is the server's, and this is the one place every way out goes through: a viewer window, an
+    // external browser, our own tab. Only a web address may leave the app, whichever branch opens it.
+    const safe = safeHttpUrl(viewerUrl);
+    if (!safe) throw new LocalizedPanelError("computer.err.noDesktopLink");
     if (window.ogb?.desktopViewer) {
-      if (!(await window.ogb.desktopViewer.open(viewerUrl, title, botId))) throw new LocalizedPanelError("computer.err.openDesktop");
+      if (!(await window.ogb.desktopViewer.open(safe, title, botId))) throw new LocalizedPanelError("computer.err.openDesktop");
     } else if (fallbackTab) {
-      fallbackTab.location.replace(viewerUrl);
+      fallbackTab.location.replace(safe);
       if (mine) releaseWhenClosed(fallbackTab, () => void request("release", mine).catch(() => {}));
     } else if (window.ogb?.openExternal) {
-      if (!(await window.ogb.openExternal(viewerUrl))) throw new LocalizedPanelError("computer.err.openDesktopLink");
-    } else if (!window.open(viewerUrl, "_blank", "noopener")) {
+      if (!(await window.ogb.openExternal(safe))) throw new LocalizedPanelError("computer.err.openDesktopLink");
+    } else if (!window.open(safe, "_blank", "noopener")) {
       throw new LocalizedPanelError("computer.err.popupBlocked");
     }
   } catch (error) {

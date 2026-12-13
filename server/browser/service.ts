@@ -14,7 +14,7 @@ import { BrowserLanes } from "../browser-lane.ts";
 import { BROWSER_CALL_DEFAULTS, type BrowserTiming } from "../browser-runtime.ts";
 import { SecretHolds, type SecretHold } from "../browser-secret-hold.ts";
 import { scrubBrowserResult } from "../browser-tool-shape.ts";
-import type { FillLoginDeps } from "../login-fill.ts";
+import type { LoginBrowserInput } from "../login-fill.ts";
 import type { Backend, OpenedBrowser } from "./backends.ts";
 import type { CdpBrowser } from "./cdp/browser.ts";
 import type { Download } from "./cdp/downloads.ts";
@@ -30,6 +30,7 @@ import { fillDisplay, resizeDisplay } from "./desktop/window.ts";
 import { installedExtensions } from "./extensions.ts";
 import { HealthShown, pageHealthLine } from "./health.ts";
 import type { HoldLimits } from "./hold.ts";
+import { loginFrames } from "./login-frames.ts";
 import { errorResult, shapeResult, textResult, withParts, type ToolResult } from "./shape.ts";
 import { TabRegistry, type Tab } from "./tabs.ts";
 import { parseToolCall, RESTART_TOOL, TOOL_LIST } from "./tools.ts";
@@ -157,6 +158,9 @@ function reopenedNote(reopened: NonNullable<Reopened>, temporary: boolean): stri
   return `Your browser sat unused and was closed; this call opened it again.${temporary ? " It is a temporary browser, so its sign-ins are gone too." : pages}${refs}`;
 }
 
+/** How long after a person's last input in the panel the cookie jar is saved. */
+const PERSON_COOKIE_SETTLE_MS = 5_000;
+
 export class BrowserService {
   readonly #options: Required<Pick<BrowserServiceOptions, "callBudgetMs" | "laneWaitMs" | "takeoverMs" | "capacityWaitMs">> & BrowserServiceOptions;
   readonly #profiles = new Map<string, ProfileState>();
@@ -267,7 +271,23 @@ export class BrowserService {
       if (profile.tabs.remove(page.targetId)) profile.hub.tabsChanged();
     }));
     if (browser.downloads) run.offs.push(browser.downloads.onChange((download) => profile.hub.downloaded(download)));
-    if (opened.onPersonInput) run.offs.push(opened.onPersonInput(() => { profile.lastUsed = Date.now(); }));
+    if (opened.onPersonInput) {
+      // A sign-in the person types in the panel reaches the cookie jar only through a later bot call or a clean close, and
+      // Chrome dying first loses it. Save shortly after their input settles, when the login has set its cookies.
+      let settle: ReturnType<typeof setTimeout> | undefined;
+      run.offs.push(() => clearTimeout(settle));
+      run.offs.push(opened.onPersonInput(() => {
+        profile.lastUsed = Date.now();
+        if (profile.temporary || this.#options.backend(profile.key).kind !== "local") return;
+        clearTimeout(settle);
+        settle = setTimeout(() => {
+          if (run.closing || profile.stopping || profile.run !== run || !run.browser.connected) return;
+          this.#lastCookieSnapshot.set(profile.key, Date.now());
+          void snapshotCookies(run.browser, this.#options.dataDir, profile.key, undefined, () => !run.closing && !profile.stopping && this.#profiles.get(profile.key) === profile).catch(() => undefined);
+        }, PERSON_COOKIE_SETTLE_MS);
+        settle.unref?.();
+      }));
+    }
     // A display the person resized goes back to its usual size when they hand the browser back, as the page does.
     const display = opened.display;
     if (display) run.offs.push(profile.control.onChange(() => {
@@ -747,7 +767,7 @@ export class BrowserService {
   }
 
   /** fill_login's reads and typing, on the tab in front. */
-  loginDeps(target: BrowserTarget): Pick<FillLoginDeps, "engine" | "insertText" | "press" | "click"> {
+  loginDeps(target: BrowserTarget): LoginBrowserInput {
     const profile = this.profile(target);
     const tab = () => {
       const active = profile.run ? profile.active() : null;
@@ -762,6 +782,7 @@ export class BrowserService {
         if (args[0] === "eval" && typeof args[1] === "string") return { result: await active.page.evaluate(args[1]) };
         return null;
       },
+      frames: () => loginFrames(tab().page),
       insertText: (text) => tab().page.keyboard.insertText(text),
       press: async (key) => { await tab().page.press(key); },
       click: async (selector) => { await tab().page.click({ selector }); },
