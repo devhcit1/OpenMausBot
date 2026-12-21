@@ -6,14 +6,18 @@ import { chmodSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 
 import { EMAIL_FILE, EMAIL_KEY_FILE } from "../../email/store.ts";
+import { ICLOUD_CALENDAR_FILE, ICLOUD_CALENDAR_KEY_FILE } from "../../icloud-calendar/store.ts";
 import type { DoctorCheck } from "../types.ts";
 
 export const SECRET_FILES = [
   "config.json", "sessions.json", "bots.json", "groups.json", "messages.db", "registry.db", "webhooks.json", "tunnel-account.json", "browser-engine-key",
+  "telegram-key", "telegram.json.enc",
   // The Vault's own files: its key unseals every saved login, secret and TOTP seed, and the two blobs are those secrets.
   "logins-key", "logins.json.enc", "member-secrets.json.enc",
   // The mailbox store's key unseals every saved mailbox password, and the blob is those passwords.
   EMAIL_KEY_FILE, EMAIL_FILE,
+  // The iCloud Calendar store's key unseals its app-specific password, and the blob is that password.
+  ICLOUD_CALENDAR_KEY_FILE, ICLOUD_CALENDAR_FILE,
   // Plaintext OAuth tokens for the MCP servers a person signed in to.
   "mcp-oauth.json",
   // The same sign-ins sealed by the packaged desktop app.

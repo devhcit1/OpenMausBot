@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { CodexDriver } from "./codex.ts";
 import {
+  codexModelsCompatible,
   decodeCodexSelection,
   encodeCodexSelection,
   OFFICIAL_CODEX_PROVIDER,
@@ -68,6 +69,29 @@ describe("decodeCodexSelection", () => {
       model: "Qwen3.6-35B-A3B-bf16:qwen3-5-6-n-r-reasoning",
       modelProvider: "omlx",
     });
+  });
+});
+
+describe("codexModelsCompatible", () => {
+  it("keeps a Fast or Ultrafast tier change on the same base model", () => {
+    expect(codexModelsCompatible("gpt-5.5", "gpt-5.5")).toBe(true);
+    expect(codexModelsCompatible("gpt-5.5", "gpt-5.5+priority")).toBe(true);
+    expect(codexModelsCompatible("gpt-5.5+priority", "gpt-5.5+ultrafast")).toBe(true);
+    expect(codexModelsCompatible("gpt-5.5", "gpt-5.6-sol")).toBe(false);
+  });
+
+  it("rejects custom-provider and routed model switches", () => {
+    expect(codexModelsCompatible("gw::model-a", "gw::model-b")).toBe(false);
+    expect(codexModelsCompatible("gw::model-a", "gw::model-a+priority")).toBe(false);
+    expect(codexModelsCompatible("gw1::model-a", "gw2::model-a")).toBe(false);
+    expect(codexModelsCompatible("vendor/model", "vendor/model+preview", { routedProvider: "openmaus_endpoint" })).toBe(false);
+    expect(codexModelsCompatible("gpt-5.5", "gpt-5.5+priority", { plan: true })).toBe(false);
+  });
+
+  it("treats older sessions with no recorded model as compatible", () => {
+    expect(codexModelsCompatible(undefined, "gw::model-b")).toBe(true);
+    expect(codexModelsCompatible(null, "gw::model-b")).toBe(true);
+    expect(codexModelsCompatible("gw::model-a", undefined)).toBe(true);
   });
 });
 
@@ -212,7 +236,7 @@ describe("readCodexModelCatalog", () => {
     expect(decodeCodexSelection("gpt-page-two")).toMatchObject({ serviceTier: "default" });
   });
 
-  it("reads per-model supportedReasoningEfforts so only supporting models advertise ultra", async () => {
+  it("reads per-model supportedReasoningEfforts so only supporting models advertise persistent", async () => {
     chmodSync(FAKE_CLI, 0o755);
     const catalog = await readCodexModelCatalog(
       { HOME: join(tmpdir(), "omb-codex-app-server-efforts"), PATH: process.env.PATH, FAKE_CODEX_TIERS: "1", FAKE_CODEX_EFFORTS: "1" },
@@ -226,12 +250,12 @@ describe("readCodexModelCatalog", () => {
         {
           id: "gpt-fake-default",
           label: "GPT Fake Default",
-          effortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"],
+          effortLevels: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
         },
         {
           id: "gpt-fake-default+priority",
           label: "GPT Fake Default · Fast",
-          effortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"],
+          effortLevels: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
         },
         {
           id: "gpt-page-two",
@@ -265,7 +289,7 @@ name = "oMLX"
       id: encodeCodexSelection("omlx", "gpt-fake-default"),
       label: "gpt-fake-default (oMLX)",
       custom: true,
-      effortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"],
+      effortLevels: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
     });
     expect(catalog.options).toContainEqual({
       id: encodeCodexSelection("omlx", "gpt-page-two"),
@@ -408,6 +432,7 @@ env_key = "UNSLOTH_STUDIO_AUTH_TOKEN"
       async (url, init) => {
         expect(String(url)).toBe("http://127.0.0.1:8888/v1/models");
         expect((init as RequestInit | undefined)?.headers).toMatchObject({ Authorization: "Bearer sk-test" });
+        expect((init as RequestInit | undefined)?.redirect).toBe("error");
         return new Response(JSON.stringify({ data: [{ id: "unsloth/extra-live" }, { id: "bad id" }] }), { status: 200 });
       },
     );
@@ -417,6 +442,37 @@ env_key = "UNSLOTH_STUDIO_AUTH_TOKEN"
     );
     expect(catalog.options.map((option) => option.id)).toContain(encodeCodexSelection("unsloth_api", "unsloth/extra-live"));
     expect(catalog.options.map((option) => option.id)).not.toContain(encodeCodexSelection("omlx", "ignored"));
+  });
+
+  it("refuses a redirect on the provider's model list instead of following it", async () => {
+    const home = scratchHome({
+      "config.toml": `
+model_provider = "unsloth_api"
+model = "unsloth/gemma-4-26B-A4B-it-GGUF"
+
+[model_providers.unsloth_api]
+name = "Unsloth Studio"
+base_url = "https://models.example.test/v1"
+env_key = "UNSLOTH_STUDIO_AUTH_TOKEN"
+`,
+    });
+
+    let redirect: string | undefined;
+    const catalog = await readCodexModelCatalog(
+      { HOME: home, UNSLOTH_STUDIO_AUTH_TOKEN: "sk-test" },
+      async (_url, init) => {
+        redirect = (init as RequestInit | undefined)?.redirect as string | undefined;
+        return new Response(JSON.stringify({ data: [{ id: "redirected-live" }] }), {
+          status: 302,
+          headers: { location: "https://elsewhere.example.test/v1/models" },
+        });
+      },
+    );
+
+    expect(redirect).toBe("error");
+    expect(catalog.options.map((option) => option.id)).not.toContain(
+      encodeCodexSelection("unsloth_api", "redirected-live"),
+    );
   });
 
   it("refuses a relative CODEX_HOME instead of falling back to ~/.codex", async () => {
